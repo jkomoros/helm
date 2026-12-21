@@ -125,19 +125,17 @@ function row(
       </button>
       <div class="artifact-meta">
         <span title="${artifact.at}">${context.ago(artifact.at)}</span>
+        ${times > 1
+          ? html`<span>· named ${times}${times >= 20 ? "+" : ""} times</span>`
+          : nothing}
         ${last
           ? html`
-            ·
+            <span>·</span>
             <button
               class="plain flush artifact-from"
-              title="Show the message it came from"
+              title="Show the message it came from: ${last.excerpt}"
               @click="${() => context.goTo(last.seq)}"
             >${last.excerpt ? `“${last.excerpt}”` : "its message"}</button>
-            ${times > 1
-              ? html`<span class="muted">· named ${times}${
-                times >= 20 ? "+" : ""
-              } times</span>`
-              : nothing}
           `
           : nothing}
       </div>

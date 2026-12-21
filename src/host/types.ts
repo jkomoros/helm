@@ -1586,6 +1586,8 @@ export interface SessionArtifact {
   home?: boolean;
   /** When it was last shown: named, or the panel written to or closed. */
   at: string;
+  /** Where in the log it was last shown: what the list is ordered by. */
+  seq: number;
   /** The messages that named it, oldest first; the newest few. */
   mentions: ArtifactMention[];
 }

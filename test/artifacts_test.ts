@@ -75,6 +75,7 @@ Deno.test("artifacts are one per path, each message a mention, and panels beside
         updatedAt: "2026-12-20T10:02:00.000Z",
         closedAt: "2026-12-20T10:07:00.000Z",
         home: false,
+        seq: 7,
       },
       {
         id: "p2",
@@ -83,6 +84,7 @@ Deno.test("artifacts are one per path, each message a mention, and panels beside
         createdAt: "2026-12-20T10:00:00.000Z",
         updatedAt: "2026-12-20T10:04:00.000Z",
         home: true,
+        seq: 4,
       },
     ],
   );
@@ -96,7 +98,7 @@ Deno.test("artifacts are one per path, each message a mention, and panels beside
   assertEquals(page.kind, "page");
   assertEquals(page.title, "a.html");
   assertEquals(page.mentions.map((each) => each.seq), [3, 9]);
-  assertEquals(page.mentions[0].excerpt, "Open /tmp/d/a.html.");
+  assertEquals(page.mentions[0].excerpt, "Open a.html.");
   assertEquals(image.kind, "image");
   assertEquals(closed.panelStatus, "closed");
   assertEquals(home.home, true);
@@ -115,7 +117,7 @@ Deno.test("an artifact keeps only its newest mentions", () => {
 });
 
 Deno.test("each artifact opens where it first opened; an open panel goes to its card", () => {
-  const base = { at: "t", mentions: [] };
+  const base = { at: "t", seq: 1, mentions: [] };
   assertEquals(
     artifactView("s1", {
       ...base,

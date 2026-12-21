@@ -71,6 +71,8 @@ export function excerpt(text: string, max = 100): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*_#>]/g, "")
+    // A whole path says less than its file's name, in a narrow rail.
+    .replace(/(?<![\w./~:-])\/(?:[^\s/]+\/)+([^\s/]+)/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
   return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
@@ -92,10 +94,12 @@ export interface ArtifactPanel {
   updatedAt: string;
   closedAt?: string;
   home: boolean;
+  /** The log's place of its newest `helm.panel.*` event; 0 if none. */
+  seq?: number;
 }
 
 /**
- * The session's artifacts, the most lately shown first. A path named in
+ * The session's artifacts, the most lately shown first, by the log's order. A path named in
  * many messages is one artifact, with each message a mention.
  */
 export function artifactsFrom(
@@ -119,6 +123,7 @@ export function artifactsFrom(
         known.mentions.push(mention);
         if (known.mentions.length > MENTIONS_MAX) known.mentions.shift();
         known.at = message.ts;
+        known.seq = message.seq;
       } else {
         byPath.set(key, {
           key,
@@ -126,6 +131,7 @@ export function artifactsFrom(
           title: path.split("/").at(-1)!,
           path,
           at: message.ts,
+          seq: message.seq,
           mentions: [mention],
         });
       }
@@ -143,13 +149,12 @@ export function artifactsFrom(
       at: panel.status === "closed" && panel.closedAt
         ? panel.closedAt
         : panel.updatedAt,
+      seq: panel.seq ?? 0,
       mentions: [],
     });
   }
-  // Newest first; ties keep a stable order by key.
-  return all.sort((a, b) =>
-    a.at < b.at ? 1 : a.at > b.at ? -1 : a.key.localeCompare(b.key)
-  );
+  // Newest first, by the log; ties keep a stable order by key.
+  return all.sort((a, b) => b.seq - a.seq || a.key.localeCompare(b.key));
 }
 
 /**

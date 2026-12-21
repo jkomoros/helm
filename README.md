@@ -512,6 +512,12 @@ the code falls short of it.
   in it. Otherwise it is kept, and the log says why (`helm.reaped`). Not in a
   trial start.
 
+- `artifacts.ts`: a session's artifacts, what its agent showed the user to look
+  at (pages, images and models its messages name by path, and its panels, open
+  and closed), derived from its log and panels and listed in the details rail,
+  each opened again in one tap; a closed panel read-only. `docs/artifacts.md`
+  has the design.
+
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
   [Moving a session](#moving-a-session-to-another-account).

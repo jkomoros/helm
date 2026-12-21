@@ -46,6 +46,7 @@ import {
   zoomAt,
   zoomTransform,
 } from "./browser-zoom.ts";
+import { takeOverWished } from "./browser-take.ts";
 
 const BUTTONS = ["left", "middle", "right"] as const;
 const RETRY_MS = 2000;
@@ -114,6 +115,8 @@ export class BrowserViewElement extends LitElement {
   /** When this view last sent input, which pushes the idle end back. */
   #lastSent = 0;
   #tick: ReturnType<typeof setInterval> | undefined;
+  /** Opened from a hand-over's Take over: take over once the state comes. */
+  #takeOnOpen = false;
 
   protected override createRenderRoot() {
     return this;
@@ -121,6 +124,7 @@ export class BrowserViewElement extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    this.#takeOnOpen = takeOverWished();
     this.#connect();
   }
 
@@ -197,6 +201,12 @@ export class BrowserViewElement extends LitElement {
         }
         clearInterval(this.#tick);
         if (hold) this.#tick = setInterval(() => this.requestUpdate(), 1000);
+        // Opened from a hand-over's Take over, the user's tap: taken now,
+        // unless this tab is picking up a hold of its own.
+        if (this.#takeOnOpen) {
+          this.#takeOnOpen = false;
+          if (!this.#resuming && !hold?.yours) this.#takeOver();
+        }
         this.requestUpdate();
         return;
       }

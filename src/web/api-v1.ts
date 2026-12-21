@@ -54,6 +54,7 @@ import {
 } from "./auth.ts";
 import { PROVIDERS } from "../host/providers.ts";
 import { DECLINED_CONFIG_TEXT } from "../shared/config-change.ts";
+import { DECLINED_HAND_OVER_TEXT } from "../shared/browser-hand-over.ts";
 import {
   DEFAULT_MODE_CEILING,
   insideDirs,
@@ -1038,6 +1039,36 @@ export function createApiV1Handler(options: ApiV1Options) {
             sessionId: need.sessionId,
             throttle: action === "throttle",
           },
+        };
+      }
+      case "browser": {
+        // Taking the browser over is the user's own tap, in helm's page:
+        // it goes over the Browser view's socket, which no token reaches.
+        if (action === "take-over") {
+          return {
+            ok: false,
+            code: "user-only",
+            message: "Only the user takes helm's browser over, from the " +
+              "Browser view in helm's own page.",
+          };
+        }
+        if (action === "decline") {
+          return {
+            ok: true,
+            command: {
+              id,
+              issuedBy,
+              kind: "prompt",
+              sessionId: need.sessionId,
+              text: text?.trim() || DECLINED_HAND_OVER_TEXT,
+            },
+          };
+        }
+        return {
+          ok: false,
+          code: "bad-action",
+          message: 'Browser hand-overs accept action "decline" here; ' +
+            "\"take-over\" is the user's, in helm's page.",
         };
       }
       case "action":

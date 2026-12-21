@@ -1064,9 +1064,11 @@ export class WaitWatch {
     const [inHelm] = conditions.flatMap((each) =>
       each.kind === "helm" && waitsOnUser(each) ? [each] : []
     );
-    // Needs you lists it with the action, as `waiting_on_user` does.
+    // Needs you lists it with the action, as `waiting_on_user` does. A
+    // hand-over of the browser (`browser_hand_over`) wrote its own, with
+    // its Take over, which a card of the park's would replace.
     const action = user?.action ??
-      (inHelm
+      (inHelm && inHelm.action !== "browser-returned"
         ? capital(helmActionText(inHelm, titleOf, this.#dreamTitle))
         : null);
     if (action) {

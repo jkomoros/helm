@@ -133,6 +133,7 @@ function attentionOfWords(
         ...(waiting.approve ? { approve: waiting.approve } : {}),
         ...(waiting.dream ? { dream: waiting.dream } : {}),
         ...(waiting.panel ? { panel: waiting.panel } : {}),
+        ...(waiting.browser ? { browser: waiting.browser } : {}),
       },
     };
   }

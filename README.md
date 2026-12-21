@@ -209,7 +209,11 @@ No session may use it until you say so. A session that needs it asks, with a
 card naming the sites it wants and why; your yes keeps it to those sites. Or
 turn it on yourself in the session's menu, under **May use the browser**, for
 every site. Each act there is then subject to the session's permission mode.
-[docs/browser.md](docs/browser.md) has the design and what is not built yet.
+When a step is yours (a sign-in, a code, a captcha), the session hands it to
+you: Needs you shows the site and why, with **Take over**, which opens the
+browser in your hands on the page it left. Hand it back and the session carries
+on from there. [docs/browser.md](docs/browser.md) has the design and what is not
+built yet.
 
 ### Back it up
 
@@ -1445,7 +1449,10 @@ A session the human allows acts in a Chrome they are signed in to
   but through helm; a password field is not typed into; a sandboxed session, and
   one in a mode that asks for nothing, cannot have it. A view of the browser
   only watches until the user takes it over; meanwhile sessions are refused and
-  no other view is sent a frame.
+  no other view is sent a frame. A session hands a step over to the user
+  (`browser_hand_over`); only the user's own tap in helm's page takes the
+  browser over, never a token or another agent, and the session is told only the
+  site the tab was left on.
 - **Not enforced:** an agent running as the same user can start a Chrome of its
   own on the profile directory, as it can read `data/local-key`. The grant stops
   an agent that does not go looking. Sign in there only to accounts you would

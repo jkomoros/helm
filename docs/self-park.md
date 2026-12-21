@@ -126,17 +126,18 @@ the gated form.
 `helm` waits on the user doing something in helm itself, so the agent need not
 ask them to come back and say "done":
 
-| `action`          | Target               | Met when                                                          |
-| ----------------- | -------------------- | ----------------------------------------------------------------- |
-| `machine-granted` | `machine?`           | the session may use it (left out: any machine it was not given)   |
-| `session-started` | `sessionId`          | that session, held for the user's yes, is started or declined     |
-| `mode-changed`    | `mode?`              | its permission mode is `mode` (left out: differs from parking)    |
-| `model-changed`   | `model?`             | its model is `model` (left out: differs from parking)             |
-| `dream-accepted`  | `id`                 | the dream is accepted, or dropped                                 |
-| `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)       |
-| `update-applied`  | `commit?` (7–40 hex) | as `update-accepted`, once the user has accepted: not on the user |
-| `quiet-ended`     |                      | quiet mode's demo is over (docs/quiet.md); not a wait on the user |
-| `panel-sent`      | `panel`              | the user answers the open panel (docs/agent-panels.md, step 5)    |
+| `action`           | Target               | Met when                                                              |
+| ------------------ | -------------------- | --------------------------------------------------------------------- |
+| `machine-granted`  | `machine?`           | the session may use it (left out: any machine it was not given)       |
+| `session-started`  | `sessionId`          | that session, held for the user's yes, is started or declined         |
+| `mode-changed`     | `mode?`              | its permission mode is `mode` (left out: differs from parking)        |
+| `model-changed`    | `model?`             | its model is `model` (left out: differs from parking)                 |
+| `dream-accepted`   | `id`                 | the dream is accepted, or dropped                                     |
+| `update-accepted`  | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)           |
+| `update-applied`   | `commit?` (7–40 hex) | as `update-accepted`, once the user has accepted: not on the user     |
+| `quiet-ended`      |                      | quiet mode's demo is over (docs/quiet.md); not a wait on the user     |
+| `panel-sent`       | `panel`              | the user answers the open panel (docs/agent-panels.md, step 5)        |
+| `browser-returned` |                      | a take-over of helm's browser ends, or the session no longer holds it |
 
 Each is read from state only the user's own commands change
 (`src/host/helm-actions.ts`), so no agent can meet one. It is looked at after
@@ -149,7 +150,13 @@ to the card, which shows the item with Accept and Drop in place. A wait on
 `panel-sent` is a question whose body is a page: the user's send from the panel
 is their message, which ends the wait as any message of theirs does, and the one
 thing read from state is a panel the agent closed itself, which fires the wait
-saying so.
+saying so. A wait on `browser-returned` follows `browser_hand_over`
+(docs/browser.md): the hand-over's own card, with Take over, is the Needs you,
+and the wake says why the take-over ended and the site (scheme and host) the tab
+was left on. Parked with no hand-over open (the user took the browser over on
+their own), it is not a wait on the user. It is read from the session's log (the
+take-over's end) and the browser's lease, and fires too when the session no
+longer holds the browser, as after a restart.
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

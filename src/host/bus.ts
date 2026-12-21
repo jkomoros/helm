@@ -2087,7 +2087,11 @@ export class Bus {
               'is over; met at once if none is on), "panel-sent" ("panel": ' +
               "the id of a panel you opened with open_panel, as a question " +
               "that may take days: their answer from it reaches you as a " +
-              "message and closes it)}. repo left out is this session's " +
+              'message and closes it), "browser-returned" (the user hands ' +
+              "back helm's browser, after browser_hand_over or a take-over " +
+              "of theirs; you are told the site the tab is on; also met if " +
+              "you no longer hold the browser)}. repo left out is this " +
+              "session's " +
               "own. A shell command needs park_until_command.",
           },
           summary: {

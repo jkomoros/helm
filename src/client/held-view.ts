@@ -143,12 +143,18 @@ export function heldCard(
       <div class="held-head">
         <strong>${heldTitle(act)}</strong>
         ${act.agentId ? html`<span class="badge">sub-agent</span>` : nothing}
-        <span class="held-tool" title="Tool">${act.toolName}</span>
+        ${offer
+          ? html`
+            <span class="badge"
+              title="The agent waits on this page: sending answers it and closes it">asks you</span>
+            ${fullScreenButton(act.id, context.expanded, context.toggle)}
+          `
+          : html`<span class="held-tool" title="Tool">${act.toolName}</span>`}
       </div>
       ${act.reason && act.reason !== said
         ? html`<div class="held-reason">${act.reason}</div>`
         : nothing}
-      ${offer ? panelView(act, context, offer) : body(act, view, context)}
+      ${offer ? panelView(act, offer) : body(act, view, context)}
       ${others.length > 0
         ? html`
           <div class="held-label">
@@ -175,7 +181,7 @@ export function heldCard(
           class="held-note"
           data-draft="held:${act.id}:note"
           placeholder="${view.kind === "panel"
-            ? "Or say it in words…"
+            ? "Or answer in words…"
             : "Note to the agent (optional)"}"
           autocomplete="off"
         >
@@ -664,50 +670,47 @@ export function panelOffer(
     ? []
     : offerLines(shown.offer.data);
   const open = context.expanded.has(offerOpenKey(panelId));
-  const preview = html`
-    <div
-      class="panel-offer ${lines.length === 0 ? "empty" : ""} ${open
-        ? "open"
-        : ""} ${shown?.offer.missing ? "not-ready" : ""}"
-      data-offer="${panelId}"
-    >
-      <div class="held-label">
-        ${lines.length === 0
-          ? "Nothing from the page to send yet."
-          : shown?.offer.missing
-          ? "From the page, not ready to send"
-          : shown?.sent
-          ? "From the page, sent. It can be sent again."
-          : "From the page, ready to send"}
-      </div>
-      ${lines.length > 0
-        ? html`
-          <div class="offer-lines">
-            ${lines.map((each) =>
-              html`
-                <div
-                  class="offer-line">${each.key !== undefined
-                    ? html`
-                      <span class="kv-key">${each.key}</span>
-                    `
-                    : nothing}<span class="offer-value">${each
-                    .text}</span></div>
+  // Nothing is drawn until the page gives a value it calls ready: a page
+  // that only shows something (a camera, a chart) has no line of helm's
+  // under it, and one not ready yet has only its reason, beside Send.
+  const preview = lines.length === 0 || shown?.offer.missing
+    ? html`${nothing}`
+    : html`
+      <div
+        class="panel-offer ${open ? "open" : ""}"
+        data-offer="${panelId}"
+      >
+        <div class="held-label">
+          ${shown?.sent ? "Sent; can be sent again" : "To send"}
+        </div>
+        ${lines.length > 0
+          ? html`
+            <div class="offer-lines">
+              ${lines.map((each) =>
+                html`
+                  <div
+                    class="offer-line">${each.key !== undefined
+                      ? html`
+                        <span class="kv-key">${each.key}</span>
+                      `
+                      : nothing}<span class="offer-value">${each
+                      .text}</span></div>
+                `
+              )}
+            </div>
+            ${folds(lines)
+              ? html`
+                <button
+                  class="plain small clamp-toggle offer-toggle"
+                  aria-expanded="${open}"
+                  @click="${() => context.toggle(offerOpenKey(panelId))}"
+                >${open ? "Show less" : "Show all"}</button>
               `
-            )}
-          </div>
-          ${folds(lines)
-            ? html`
-              <button
-                class="plain small clamp-toggle offer-toggle"
-                aria-expanded="${open}"
-                @click="${() => context.toggle(offerOpenKey(panelId))}"
-              >${open ? "Show less" : "Show all"}</button>
-            `
-            : nothing}
-        `
-        : nothing}
-    </div>
-  `;
+              : nothing}
+          `
+          : nothing}
+      </div>
+    `;
   const says = state.says
     ? html`<div class="held-hint offer-says" role="status">${state.says}</div>`
     : html`${nothing}`;
@@ -720,17 +723,9 @@ export function panelOffer(
  */
 function panelView(
   act: HeldAct,
-  context: HeldCardContext,
   offer: { preview: TemplateResult; says: TemplateResult },
 ): TemplateResult {
   return html`
-    <div class="panel-bar">
-      <span class="held-hint">
-        Made by the agent. What it would send is shown below, and goes only
-        when you send it.
-      </span>
-      ${fullScreenButton(act.id, context.expanded, context.toggle)}
-    </div>
     <iframe
       class="panel-frame"
       src="/panel/${encodeURIComponent(act.id)}"

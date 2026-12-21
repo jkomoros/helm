@@ -158,9 +158,8 @@ export function sendState(
     enabled: false,
     label: shown?.offer.label ?? fallback,
     sends: "none",
-    says: missing
-      ? `Not ready to send: ${missing}`
-      : "Nothing to send yet. Use the page, or write in the box.",
+    // Nothing to send: the button, greyed, says so; no line of helm's.
+    says: missing ? `Not ready to send: ${missing}` : "",
   };
 }
 

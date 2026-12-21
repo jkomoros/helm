@@ -895,21 +895,53 @@ anything it does not recognize.
 
 ## What the human sees
 
-A panel is shown in the session's transcript where the agent opened it. It is a
-card with helm's own frame around the agent's HTML:
+A panel is mostly the agent's page. helm's own chrome around it is as little as
+lets the user act, and a part of it is drawn only while it says something:
 
-- **Header (helm's):** the title, "made by the agent", and buttons to close the
-  panel and to show its source.
-- **Body:** the agent's page in a sandboxed frame that grows to fit its content.
-- **Footer (helm's):**
-  - A text box, "Say something about this…". Text typed there goes with the next
-    send, or on its own. This is how the human asks what something means or says
-    "none of these". It is helm's own box, so its text is the user's verbatim
-    words and is relayed as such.
-  - Below the box, a list of each send, with the JSON drawn as a key/value tree
-    (`tree()` in `held-view.ts`). The human always sees what the panel reported
-    on their behalf. This is the main check on a panel's honesty until helm can
-    vouch for it.
+- **Head:** the title (its tooltip says who made it and where a send goes), Full
+  screen, and Close. A home has a small "home" badge, and its Close is at the
+  foot, asking first (#233). A question has an "asks you" badge, and a line of
+  facts: the session, how long it has waited, "sending answers and closes it",
+  and what it waits for.
+- **Body:** the agent's page in a sandboxed frame.
+- **Foot:** helm's one-line box and Send. "To send", with the value as lines,
+  appears only once the page offers a value it calls ready; "Sent; can be sent
+  again" after it went. A page that is not ready shows only its reason beside
+  Send. A page that never offers (a camera, a chart) has nothing of helm's under
+  it but the box. "Show what you sent (n)" folds the sends away.
+
+What else may appear, each only while it is true:
+
+| Condition                                | What helm shows                                     |
+| ---------------------------------------- | --------------------------------------------------- |
+| The page offers nothing                  | nothing; Send is off until words are typed          |
+| The page offers a ready value            | "To send" and the value, above Send                 |
+| The page's value is not ready            | "Not ready to send: _why_" beside Send              |
+| Words typed beside a ready value         | "Sends the page's answer and your words."           |
+| Words typed, page not ready              | "Sends your words alone." (and why)                 |
+| The file could not be read again         | "Not current", with why (`panel-stale`)             |
+| The file changed while the user typed    | "Updated", with Reload (`panel-updated`)            |
+| The user went to another page of it      | Back, First page, and the page's file               |
+| A question (show_panel, or a park on it) | "asks you", the facts line, Close without answering |
+| A question on a phone                    | the card is a few lines; the page opens as a sheet  |
+
+The rest does not change the chrome, by design:
+
+- **Kinds.** An open panel, a home and a question are one drawing
+  (`panel-view.ts`; show_panel's held card shares `panelOffer`). A page read
+  from a file and an inline one differ only in "Updated" and "Not current",
+  which a file alone can give. Pages built of the kit's parts and pages that
+  call `helm.offer` themselves both reach helm as an offer, drawn the same. A
+  closed panel reopened from Artifacts is shown read-only, as an artifact, not
+  in this card.
+- **The session's state.** A send is a message, as one from the composer: it
+  reaches a working session's turn and starts an idle one's, by the composer's
+  own path. Its state is shown where the session's always is, not on the panel.
+- **Where it is drawn.** Needs you, the overview, the chat and the side viewer
+  draw the same card; full screen is the same frame, larger.
+- **Providers.** Claude, Codex and Antigravity sessions all get the panel tools
+  from helm's tool server, and a panel looks and sends the same whichever made
+  it.
 
 A `wait: true` panel counts as a held act: the session shows "Needs you: use
 panel _title_", sits in the sidebar's "Needs you" group, and is pinned above the
@@ -980,8 +1012,9 @@ so, as is an answer to a held act that is no longer pending.
 
 ## Providers
 
-The tools ride the bus's MCP server, so at first only Claude sessions have them.
-Codex and Antigravity sessions get panels when they get the bus.
+The tools ride helm's tool server, which every provider's session is given
+(Codex's `mcp_servers`, ACP's `mcpServers`), so Claude, Codex and Antigravity
+sessions all have them, and their panels are drawn alike.
 
 ## Built in steps
 

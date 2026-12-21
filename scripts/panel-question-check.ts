@@ -481,14 +481,14 @@ try {
     );
     await snap(`${name}-kit-empty`);
 
-    // "Another round" with no why: shown, and not sendable.
+    // "Another round" with no why: not sendable, and only why is shown.
     await pressInFrame(60, 125);
     await sleep(500);
     at = await card();
     expect(
-      at?.ready.includes("pick Another round") && at?.sendOff === true &&
+      at?.ready === "" && at?.sendOff === true &&
         at?.says.includes("Say why another round"),
-      `${name}: an incomplete answer is shown and cannot be sent (${at?.ready} / ${at?.says})`,
+      `${name}: an incomplete answer cannot be sent, and helm says why (${at?.ready} / ${at?.says})`,
     );
     await snap(`${name}-kit-incomplete`);
 

@@ -3460,10 +3460,6 @@ details.bus[open] .bus-who {
   margin-right: 6px;
 }
 
-.panel-offer.not-ready .offer-value {
-  color: var(--muted);
-}
-
 .panel-offer.open .offer-lines {
   max-height: 40dvh;
   overflow-y: auto;
@@ -3493,17 +3489,6 @@ details.bus[open] .bus-who {
 
 .open-panel .panel-fullscreen-toggle {
   margin-left: auto;
-}
-
-.panel-bar {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.panel-bar .panel-fullscreen-toggle {
-  margin-left: auto;
-  flex: none;
 }
 
 /* A panel shown full screen: the same frame, so nothing reloads. */
@@ -3586,8 +3571,6 @@ details.bus[open] .bus-who {
 
 /* On a phone, put away: the frame, once made, stays, out of sight. */
 .panel-question.compact:not(.panel-fullscreen) .panel-frame,
-.panel-question.compact:not(.panel-fullscreen) .panel-question-hint,
-.panel-question.compact:not(.panel-fullscreen) .panel-offer.empty,
 .panel-question.compact:not(.panel-fullscreen) .panel-question-close {
   display: none;
 }

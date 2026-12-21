@@ -81,7 +81,11 @@ As with another machine (`docs/machines.md`):
   and the agent is told never to type a password or a one-time code.
 - **One session holds the browser at a time.** A second is refused, and told
   which session has it, until the first calls `browser_release`, loses its grant
-  or is archived. The page it was on is cleared when it lets go.
+  or is archived. The page it was on is cleared when it lets go. A tool's act
+  runs whole before anything else acts in the tab.
+- **The user outranks every session.** They can take the browser over from a
+  view of theirs ("In the page"), and sessions are refused until they hand it
+  back.
 
 What this does not stand against is in README, "Permissions debt".
 
@@ -135,18 +139,44 @@ and computer use won't work until the user unlocks it.
 
 The header menu's **Browser** opens the tab in helm's page
 (`src/client/browser-view.ts`): Chrome's own screencast of it, drawn as it
-changes, with the user's mouse, keys and pasted text sent back. On a touch
-screen a tap is a click and a drag scrolls, and a field under the address bar
-takes what is typed, since a picture raises no keyboard. So a user who is not at
-the Mac helm runs on can watch what a session does there, and can sign in to a
-site. Opening it starts Chrome if it is not running; watching is not holding,
-and the user can act in the tab whichever session holds it.
+changes. So a user who is not at the Mac helm runs on can watch what a session
+does there. Opening it starts Chrome if it is not running; watching is not
+holding.
 
-It goes over a WebSocket of its own, `/browser`, which passes `authorize()`, the
-same-origin check and the local key as the page's own socket does, and reaches
-the browser through `HostApi.browserView()`. Out of it come frames; into it goes
-input and nothing else (`parseBrowserInput`): there is no way to run script in
-the tab from the page.
+**A view watches until the user takes the browser over**
+(`docs/design/browser-remote.md`). **Take over** waits for the tool already at
+work in the tab, then:
+
+- the user's mouse, keys and pasted text reach the tab. On a touch screen a tap
+  is a click and a drag scrolls, and a field under the address bar takes what is
+  typed, since a picture raises no keyboard. A view that has not taken over
+  sends nothing, and the server drops it if it did;
+- every session's browser tools are refused, reads included, and told the user
+  has the browser. The session that held it keeps its hold, set aside;
+- no other view is sent a frame, and none is kept for a view that opens.
+
+It ends when the user taps **Hand back**, after 5 minutes with no input, after
+30 minutes in all, or 2 minutes after its view went away without coming back.
+The session it set aside then holds the tab again, on the page the user left it,
+and is told once the site (scheme and host only) it is on. A session kept to
+sites whose tab was left elsewhere may only navigate back to one of its own
+until it is there. While the user holds it, every page of theirs shows a
+**Browser: yours** pill, the indicator program is told, and the session it set
+aside has the start and end in its log: who and the site, never what was typed
+or seen.
+
+A phone that switches to another app drops its socket. The view keeps, in
+`sessionStorage`, a secret the server gave it as it took over, and a view of the
+same user that presents it picks the hold up; the secret is replaced each time.
+Another view of the user's can take the hold over too, after asking.
+
+It goes over a WebSocket of its own, `/browser`, which passes `authorize()` and
+the local key as the page's own socket does, and an exact origin check (scheme,
+host and port: HTTP on loopback, HTTPS through `tailscale serve`). It reaches
+the browser through `HostApi.browserView()`. Out of it come frames and who holds
+the browser; into it go a take-over, a resume, a hand-back and input, and
+nothing else (`parseViewControl`, `parseBrowserInput`): there is no way to run
+script in the tab from the page. Nothing that comes in is logged.
 
 What a picture of the tab cannot carry, and so needs the Mac itself (or a remote
 screen of it): a passkey or Touch ID prompt, a file picker, a permission prompt

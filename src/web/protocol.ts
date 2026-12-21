@@ -52,6 +52,7 @@ import {
 import {
   type AnswerPage,
   type AttachedFile,
+  type BrowserHold,
   type CheckoutReport,
   type CliAlert,
   type Command,
@@ -118,6 +119,8 @@ export type ServerMessage =
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
+  /** The user took helm's browser over, or it ended. */
+  | { type: "browser-hold"; hold: BrowserHold | null }
   /** The saved templates changed; here they all are. */
   | { type: "templates"; templates: SessionTemplate[] }
   /** The dreams changed; here they all are. */

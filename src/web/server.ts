@@ -30,7 +30,12 @@ import {
   vendorSources,
 } from "./panel-files.ts";
 import { importMap, VENDOR, vendorResponse } from "./vendor.ts";
-import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
+import {
+  type BrowserView,
+  parseBrowserInput,
+  parseViewControl,
+  type Viewer,
+} from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
 import { LOCAL_FILES, parseLocalFileHref } from "../host/html-files.ts";
@@ -38,6 +43,7 @@ import type { PageAssets } from "./assets.ts";
 import { workingReport } from "./working.ts";
 import {
   authorize,
+  exactOrigin,
   KEY_HEADER,
   keyMatches,
   machineAddresses,
@@ -761,10 +767,17 @@ export function createHandler(options: WebServerOptions) {
 
   /**
    * The user's view of helm's browser. Each frame goes out as two messages:
-   * its size as JSON, then the JPEG itself as bytes. What comes back is the
-   * user's own mouse and keys; anything else is dropped.
+   * its size as JSON, then the JPEG itself as bytes. The view is told who
+   * has the browser in their hands as it changes. What comes back is a
+   * take-over, a resume or a hand-back, and the user's own mouse and keys,
+   * which reach the tab only while this view holds it; anything else is
+   * dropped. Nothing that comes in is logged: it can be a password.
    */
-  const browser = (request: Request, view: BrowserView): Response => {
+  const browser = (
+    request: Request,
+    view: BrowserView,
+    user: string,
+  ): Response => {
     const offered = request.headers.get("sec-websocket-protocol") ?? "";
     const { socket, response } = Deno.upgradeWebSocket(
       request,
@@ -772,30 +785,58 @@ export function createHandler(options: WebServerOptions) {
         ? { protocol: SOCKET_PROTOCOL }
         : {},
     );
-    let stop = () => {};
+    let viewer: Viewer | null = null;
+    const say = (message: Record<string, unknown>) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify(message));
+      }
+    };
     socket.onopen = () => {
-      stop = view.watch((frame) => {
-        if (socket.readyState !== WebSocket.OPEN) return;
-        // A slow link gets the newest picture, not a queue of old ones.
-        if (socket.bufferedAmount > 2_000_000) return;
-        socket.send(
-          JSON.stringify({ width: frame.width, height: frame.height }),
-        );
-        socket.send(Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0)));
+      viewer = view.open(user, {
+        frame(frame) {
+          if (socket.readyState !== WebSocket.OPEN) return;
+          // A slow link gets the newest picture, not a queue of old ones.
+          if (socket.bufferedAmount > 2_000_000) return;
+          say({ type: "size", width: frame.width, height: frame.height });
+          socket.send(
+            Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0)),
+          );
+        },
+        state(state) {
+          say({ type: "state", ...state });
+        },
       });
     };
-    socket.onclose = () => stop();
-    socket.onerror = () => stop();
+    const stop = () => {
+      viewer?.close();
+      viewer = null;
+    };
+    socket.onclose = stop;
+    socket.onerror = stop;
     socket.onmessage = (event) => {
-      if (typeof event.data !== "string" || event.data.length > 200_000) return;
+      if (
+        !viewer || typeof event.data !== "string" ||
+        event.data.length > 200_000
+      ) return;
       let raw: unknown;
       try {
         raw = JSON.parse(event.data);
       } catch {
         return;
       }
+      const control = parseViewControl(raw);
+      if (control) {
+        const held = (secret: string | null) =>
+          say(secret ? { type: "held", secret } : { type: "not-held" });
+        if (control.kind === "take-over") {
+          viewer.takeOver().then(held, () => held(null));
+        } else if (control.kind === "resume") {
+          viewer.resume(control.secret).then(held, () => held(null));
+        } else viewer.handBack().catch(() => {});
+        return;
+      }
       const input = parseBrowserInput(raw);
-      if (input) view.input(input);
+      if (input) viewer.input(input);
     };
     return response;
   };
@@ -1118,7 +1159,9 @@ export function createHandler(options: WebServerOptions) {
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return new Response("Expected a WebSocket", { status: 426 });
         }
-        if (!sameOrigin(request.headers)) {
+        // It acts as the user in their signed-in browser: only helm's own
+        // page, at exactly the address it is served on.
+        if (!exactOrigin(request.headers, auth.user)) {
           return new Response("Cross-origin WebSocket refused", {
             status: 403,
           });
@@ -1128,7 +1171,7 @@ export function createHandler(options: WebServerOptions) {
             status: 403,
           });
         }
-        return browser(request, view);
+        return browser(request, view, auth.user);
       }
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);

@@ -8,6 +8,17 @@
  * One session holds the browser at a time. A second is refused until the
  * first lets go, so two agents never act in one tab, and the user can always
  * say which session is acting as them.
+ *
+ * The user can take it over from any session, from a view of theirs
+ * (`docs/design/browser-remote.md`). While they hold it, every session's
+ * tools are refused and no other view is sent a frame; the session they set
+ * aside keeps its hold, and gets the tab back, on the page they left, when
+ * they hand it back or the take-over ends by itself.
+ *
+ * Whole operations take turns: a tool's act from start to result, a piece of
+ * the user's input, a release, a take-over and its end. So a take-over waits
+ * for the tool already at work, and work queued under one owner is refused
+ * if the owner changed before its turn came.
  */
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
@@ -18,13 +29,67 @@ import {
   type BrowserInput,
   type BrowserView,
   inputCommand,
+  type Viewer,
+  type ViewerEvents,
+  type ViewState,
 } from "./view.ts";
+import { keyMatches } from "../shared/keys.ts";
 
 export interface BrowserOptions extends LaunchOptions {
   /** Starts Chrome; a test gives a stand-in. */
   launch?: (options: LaunchOptions) => Launched;
   /** How long a newly started Chrome is given to settle, in ms. */
   settleMs?: number;
+  /** How a take-over ends by itself; a test gives shorter times. */
+  takeOver?: Partial<TakeOverLimits>;
+  now?: () => number;
+}
+
+export interface TakeOverLimits {
+  /** With no input from the user for this long, in ms. */
+  idleMs: number;
+  /** After this long in all. */
+  totalMs: number;
+  /** After its view has been gone this long without coming back. */
+  graceMs: number;
+}
+
+export const TAKE_OVER_LIMITS: TakeOverLimits = {
+  idleMs: 5 * 60_000,
+  totalMs: 30 * 60_000,
+  graceMs: 120_000,
+};
+
+/** Why a take-over ended. */
+export type HoldEnd = "handed-back" | "idle" | "time" | "away" | "chrome";
+
+/** A take-over began or ended, for the host to record and show. */
+export type HoldChange =
+  | { type: "start"; by: string; session: string | null }
+  | {
+    type: "end";
+    by: string;
+    session: string | null;
+    reason: HoldEnd;
+    /** The scheme and host the tab was left on, or null. */
+    origin: string | null;
+  };
+
+/** The user has the browser in their hands. */
+export class BrowserTakenOver extends Error {
+  constructor(readonly since: number) {
+    super("The user has taken over the browser");
+  }
+}
+
+/**
+ * The tab is on a site the session may not use, as a sign-in can leave it:
+ * only a way back to one of its sites is let through.
+ */
+export class BrowserOffSites extends Error {
+  constructor(readonly where: string) {
+    super(`The tab is on ${where}`);
+  }
 }
 
 /** Another session holds the browser. */
@@ -42,14 +107,66 @@ interface Target {
   url: string;
 }
 
+/** One of the user's views, as the browser keeps it. */
+interface OpenView {
+  user: string;
+  events: ViewerEvents;
+}
+
+/** The user's take-over. */
+interface Hold {
+  /** The view whose input is carried out; `null` while it is away. */
+  view: OpenView | null;
+  user: string;
+  /** What lets this user's next view pick the hold up; rotated as it does. */
+  secret: string;
+  since: number;
+  lastInput: number;
+  /** When its view went away, or null. */
+  awaySince: number | null;
+  /** The session it set aside, if one held the browser. */
+  session: string | null;
+}
+
+function newSecret(): string {
+  return [...crypto.getRandomValues(new Uint8Array(32))]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A URL's scheme and host, which is all that is told of where it was. */
+export function originOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** How often Chrome is asked again to start the screencast, and how many times. */
 const CAST_RETRY_MS = 250;
 const CAST_TRIES = 20;
 
 export class Browser implements BrowserView {
   #options: BrowserOptions;
-  /** The user's own views of the tab, each given every frame. */
-  #watchers = new Set<(frame: BrowserFrame) => void>();
+  #limits: TakeOverLimits;
+  #now: () => number;
+  /** The user's own views of the tab. */
+  #views = new Set<OpenView>();
+  #hold: Hold | null = null;
+  /**
+   * Bumped whenever who acts in the tab changes, so work queued under one
+   * owner is refused once its turn comes under another.
+   */
+  #generation = 0;
+  #holdTimer: ReturnType<typeof setTimeout> | undefined;
+  #holdListeners = new Set<(change: HoldChange) => void>();
+  /** Per session, what it is told once of a take-over that ended. */
+  #returned = new Map<string, string>();
+  /** Chrome being started, so a view and a tool start it once. */
+  #starting: Promise<Page> | null = null;
   /** The newest frame, for a view that opens on a still page. */
   #lastFrame: BrowserFrame | null = null;
   /** The tab Chrome is sending frames of now. */
@@ -71,6 +188,8 @@ export class Browser implements BrowserView {
 
   constructor(options: BrowserOptions) {
     this.#options = options;
+    this.#limits = { ...TAKE_OVER_LIMITS, ...options.takeOver };
+    this.#now = options.now ?? Date.now;
   }
 
   /** The session that holds the browser, if one does. */
@@ -87,7 +206,45 @@ export class Browser implements BrowserView {
   #setHolder(holder: string | null): void {
     if (this.#holder === holder) return;
     this.#holder = holder;
+    this.#changed();
+  }
+
+  #changed(): void {
     for (const listener of this.#listeners) listener();
+  }
+
+  /** Tells `listener` each time a take-over starts or ends. */
+  onHold(listener: (change: HoldChange) => void): () => void {
+    this.#holdListeners.add(listener);
+    return () => this.#holdListeners.delete(listener);
+  }
+
+  /** The user's take-over, if there is one. */
+  hold(): { by: string; since: number; session: string | null } | null {
+    const hold = this.#hold;
+    return hold
+      ? { by: hold.user, since: hold.since, session: hold.session }
+      : null;
+  }
+
+  /** Runs `work` when every operation before it has finished. */
+  #turn<T>(work: () => Promise<T>): Promise<T> {
+    const turn = this.#queue.then(work);
+    this.#queue = turn.catch(() => {});
+    return turn;
+  }
+
+  /** The tab, starting Chrome once however many ask at once. */
+  #ensurePage(): Promise<Page> {
+    if (this.#page) return Promise.resolve(this.#page);
+    if (!this.#starting) {
+      const starting = this.#start();
+      this.#starting = starting;
+      starting.finally(() => {
+        if (this.#starting === starting) this.#starting = null;
+      }).catch(() => {});
+    }
+    return this.#starting;
   }
 
   /**
@@ -98,17 +255,56 @@ export class Browser implements BrowserView {
     sessionId: string,
     sites: readonly string[] | null = null,
   ): Promise<Page> {
-    const turn = this.#queue.then(async () => {
-      if (this.#holder !== null && this.#holder !== sessionId) {
-        throw new BrowserBusy(this.#holder);
+    return this.#turn(() => this.#take(sessionId, sites));
+  }
+
+  async #take(
+    sessionId: string,
+    sites: readonly string[] | null,
+  ): Promise<Page> {
+    if (this.#hold) throw new BrowserTakenOver(this.#hold.since);
+    if (this.#holder !== null && this.#holder !== sessionId) {
+      throw new BrowserBusy(this.#holder);
+    }
+    const page = await this.#ensurePage();
+    await this.#keepTo(page, sites);
+    this.#setHolder(sessionId);
+    return page;
+  }
+
+  /**
+   * Runs a session's act on the tab, whole, in its turn: nothing else acts
+   * in the tab until it is done. A session kept to sites whose tab is on
+   * another (a sign-in the user did can end there) may only navigate back
+   * to one of its own; whether the place can be told at all is checked, and
+   * a tab that cannot say where it is is refused.
+   */
+  act<T>(
+    sessionId: string,
+    sites: readonly string[] | null,
+    kind: "navigate" | "use",
+    work: (page: Page) => Promise<T>,
+  ): Promise<T> {
+    return this.#turn(async () => {
+      const page = await this.#take(sessionId, sites);
+      if (sites !== null && kind === "use") {
+        const url = await page.url();
+        if (url !== "about:blank" && !siteAllows(sites, url)) {
+          throw new BrowserOffSites(originOf(url) ?? "a page it cannot name");
+        }
       }
-      const page = this.#page ?? await this.#start();
-      await this.#keepTo(page, sites);
-      this.#setHolder(sessionId);
-      return page;
+      return await work(page);
     });
-    this.#queue = turn.catch(() => {});
-    return turn;
+  }
+
+  /**
+   * What a session is told once of a take-over that ended while it held the
+   * browser, or null.
+   */
+  takeReturned(sessionId: string): string | null {
+    const note = this.#returned.get(sessionId) ?? null;
+    this.#returned.delete(sessionId);
+    return note;
   }
 
   /**
@@ -117,15 +313,17 @@ export class Browser implements BrowserView {
    * Chrome and the user's sign-ins stay.
    */
   release(sessionId: string): Promise<void> {
-    const turn = this.#queue.then(async () => {
+    return this.#turn(async () => {
+      this.#returned.delete(sessionId);
+      if (this.#hold?.session === sessionId) this.#hold.session = null;
       if (this.#holder !== sessionId) return;
       this.#setHolder(null);
       this.#stopped = null;
+      // The user has the tab in their hands: it is theirs, not cleared.
+      if (this.#hold) return;
       if (this.#page) await this.#keepTo(this.#page, null).catch(() => {});
       await this.#page?.navigate("about:blank").catch(() => {});
     });
-    this.#queue = turn.catch(() => {});
-    return turn;
   }
 
   /**
@@ -165,48 +363,249 @@ export class Browser implements BrowserView {
     this.#guarded = page;
   }
 
-  /**
-   * The user watches the tab: Chrome is started if it is not running, with
-   * no session holding it, and every frame goes to `onFrame`.
-   */
-  watch(onFrame: (frame: BrowserFrame) => void): () => void {
-    this.#watchers.add(onFrame);
-    if (this.#lastFrame) onFrame(this.#lastFrame);
-    const turn = this.#queue.then(async () => {
-      if (!this.#watchers.has(onFrame)) return;
-      await this.#cast(this.#page ?? await this.#start());
-    });
-    this.#queue = turn.catch(() => {});
-    return () => {
-      if (!this.#watchers.delete(onFrame) || this.#watchers.size > 0) return;
-      // Nobody is looking: Chrome need not encode what nobody sees.
-      this.#castOn = null;
-      this.#page?.cdp.send("Page.stopScreencast", {}, this.#page.session)
-        .catch(() => {});
+  open(user: string, events: ViewerEvents): Viewer {
+    const view: OpenView = { user, events };
+    this.#views.add(view);
+    events.state(this.#stateFor(view));
+    if (this.#lastFrame && !this.#hold) events.frame(this.#lastFrame);
+    this.#ensurePage().then((page) => {
+      if (this.#views.has(view)) return this.#cast(page);
+    }).catch(() => {});
+    return {
+      input: (input) => this.#input(view, input),
+      takeOver: () => this.#takeOver(view),
+      resume: (secret) => this.#resume(view, secret),
+      handBack: () => this.#handBack(view),
+      close: () => this.#close(view),
     };
   }
 
-  /** The user's own mouse and keys, sent to the tab. */
-  input(input: BrowserInput): void {
-    const page = this.#page;
-    if (!page) return;
+  #stateFor(view: OpenView): ViewState {
+    const hold = this.#hold;
+    if (!hold) return { hold: null };
+    const endsAt = hold.since + this.#limits.totalMs;
+    return {
+      hold: {
+        by: hold.user,
+        since: hold.since,
+        endsAt,
+        idleEndsAt: Math.min(endsAt, hold.lastInput + this.#limits.idleMs),
+        yours: hold.view === view,
+        away: hold.view === null,
+      },
+    };
+  }
+
+  #tellViews(): void {
+    for (const view of this.#views) view.events.state(this.#stateFor(view));
+  }
+
+  #close(view: OpenView): void {
+    if (!this.#views.delete(view)) return;
+    if (this.#hold?.view === view) {
+      this.#hold.view = null;
+      this.#hold.awaySince = this.#now();
+      this.#generation++;
+      this.#schedule();
+      this.#tellViews();
+    }
+    if (this.#views.size > 0) return;
+    // Nobody is looking: Chrome need not encode what nobody sees.
+    this.#castOn = null;
+    this.#page?.cdp.send("Page.stopScreencast", {}, this.#page.session)
+      .catch(() => {});
+  }
+
+  /**
+   * The user takes the browser in their hands. It waits for the work in the
+   * tab to finish; then no session acts there and no other view is sent a
+   * frame, until they hand it back or it ends by itself.
+   */
+  #takeOver(view: OpenView): Promise<string> {
+    return this.#turn(async () => {
+      if (!this.#views.has(view)) throw new Error("This view is closed");
+      const page = await this.#ensurePage();
+      const had = this.#hold;
+      const now = this.#now();
+      const hold: Hold = had ?? {
+        view,
+        user: view.user,
+        secret: "",
+        since: now,
+        lastInput: now,
+        awaySince: null,
+        session: this.#holder,
+      };
+      hold.view = view;
+      hold.user = view.user;
+      hold.secret = newSecret();
+      hold.lastInput = now;
+      hold.awaySince = null;
+      this.#hold = hold;
+      this.#generation++;
+      // A frame another view was sent before is the last it gets.
+      this.#lastFrame = null;
+      // The user goes where they like; a session's sites are put back
+      // before it acts again.
+      await this.#keepTo(page, null).catch(() => {});
+      this.#schedule();
+      this.#tellViews();
+      if (!had) {
+        this.#changed();
+        this.#emit({ type: "start", by: hold.user, session: hold.session });
+      }
+      return hold.secret;
+    });
+  }
+
+  #resume(view: OpenView, secret: string): Promise<string | null> {
+    return this.#turn(() => {
+      const hold = this.#hold;
+      if (
+        !hold || !this.#views.has(view) || hold.user !== view.user ||
+        !keyMatches(secret, hold.secret)
+      ) return Promise.resolve(null);
+      hold.view = view;
+      hold.secret = newSecret();
+      hold.awaySince = null;
+      hold.lastInput = this.#now();
+      this.#generation++;
+      this.#schedule();
+      this.#tellViews();
+      return Promise.resolve(hold.secret);
+    });
+  }
+
+  #handBack(view: OpenView): Promise<void> {
+    return this.#turn(async () => {
+      if (this.#hold?.view !== view) return;
+      await this.#endHold("handed-back");
+    });
+  }
+
+  /** The user's own mouse and keys, carried out only while their view holds. */
+  #input(view: OpenView, input: BrowserInput): void {
+    const hold = this.#hold;
+    if (!hold || hold.view !== view) return;
+    hold.lastInput = this.#now();
+    const generation = this.#generation;
+    this.#turn(async () => {
+      // Taken from this view, or handed back, since it was sent.
+      if (this.#hold?.view !== view || this.#generation !== generation) return;
+      const page = this.#page;
+      if (!page) return;
+      await this.#carryOut(page, input);
+    }).catch(() => {});
+  }
+
+  async #carryOut(page: Page, input: BrowserInput): Promise<void> {
     const send = (method: string, params: Record<string, unknown> = {}) =>
       page.cdp.send(method, params, page.session);
     if (input.kind === "back" || input.kind === "forward") {
       const step = input.kind === "back" ? -1 : 1;
-      send("Page.getNavigationHistory").then((history) => {
-        const { currentIndex, entries } = history as {
-          currentIndex: number;
-          entries: { id: number }[];
-        };
-        const entry = entries[currentIndex + step];
-        if (entry) {
-          return send("Page.navigateToHistoryEntry", { entryId: entry.id });
-        }
-      }).catch(() => {});
+      const history = await send("Page.getNavigationHistory") as {
+        currentIndex: number;
+        entries: { id: number }[];
+      };
+      const entry = history.entries[history.currentIndex + step];
+      if (entry) {
+        await send("Page.navigateToHistoryEntry", { entryId: entry.id });
+      }
       return;
     }
-    send(...inputCommand(input)).catch(() => {});
+    await send(...inputCommand(input));
+  }
+
+  /** Arranges for the take-over to be looked at when it next could end. */
+  #schedule(): void {
+    clearTimeout(this.#holdTimer);
+    const hold = this.#hold;
+    if (!hold) return;
+    const due = Math.min(
+      hold.since + this.#limits.totalMs,
+      hold.lastInput + this.#limits.idleMs,
+      hold.awaySince === null
+        ? Infinity
+        : hold.awaySince + this.#limits.graceMs,
+    );
+    this.#holdTimer = setTimeout(() => {
+      const hold = this.#hold;
+      if (!hold) return;
+      const now = this.#now();
+      const reason: HoldEnd | null = now >= hold.since + this.#limits.totalMs
+        ? "time"
+        : hold.awaySince !== null &&
+            now >= hold.awaySince + this.#limits.graceMs
+        ? "away"
+        : now >= hold.lastInput + this.#limits.idleMs
+        ? "idle"
+        : null;
+      if (reason === null) {
+        this.#schedule();
+        return;
+      }
+      this.#turn(() => this.#hold ? this.#endHold(reason) : Promise.resolve())
+        .catch(() => {});
+    }, Math.max(0, due - this.#now()));
+  }
+
+  /**
+   * The take-over ends; run in its turn. The session it set aside holds the
+   * tab again, on the page the user left, and is told only the site it is
+   * on. Its sites are put back at its next act, which also refuses a tab left
+   * on another site but a way back to its own.
+   */
+  async #endHold(reason: HoldEnd): Promise<void> {
+    const hold = this.#hold;
+    if (!hold) return;
+    this.#hold = null;
+    this.#generation++;
+    clearTimeout(this.#holdTimer);
+    this.#lastFrame = null;
+    const page = this.#page;
+    const url = reason === "chrome" || !page
+      ? ""
+      : await page.url().catch(() => "");
+    const origin = originOf(url);
+    if (hold.session !== null && this.#holder === hold.session) {
+      this.#returned.set(
+        hold.session,
+        reason === "handed-back"
+          ? `The user handed the browser back. The tab is on ${
+            origin ?? "a page with no web address"
+          }.`
+          : `The user's take-over of the browser ended (${
+            reason === "idle"
+              ? "no input for a while"
+              : reason === "time"
+              ? "its time was up"
+              : reason === "away"
+              ? "their view went away"
+              : "Chrome stopped"
+          }). The tab is on ${origin ?? "a page with no web address"}.`,
+      );
+    }
+    this.#tellViews();
+    // The other views were sent nothing while the user held it: a cast
+    // started afresh sends them the page as it is now.
+    if (page && this.#castOn === page) {
+      this.#castOn = null;
+      await page.cdp.send("Page.stopScreencast", {}, page.session)
+        .catch(() => {});
+      if (this.#views.size > 0) await this.#cast(page).catch(() => {});
+    }
+    this.#changed();
+    this.#emit({
+      type: "end",
+      by: hold.user,
+      session: hold.session,
+      reason,
+      origin,
+    });
+  }
+
+  #emit(change: HoldChange): void {
+    for (const listener of this.#holdListeners) listener(change);
   }
 
   /**
@@ -239,6 +638,7 @@ export class Browser implements BrowserView {
     const launched = this.#launched;
     this.#launched = null;
     this.#page = null;
+    if (this.#hold) await this.#endHold("chrome");
     this.#setHolder(null);
     await launched?.close();
   }
@@ -256,6 +656,9 @@ export class Browser implements BrowserView {
       this.#launched = null;
       this.#page = null;
       this.#guarded = null;
+      if (this.#hold) {
+        this.#turn(() => this.#endHold("chrome")).catch(() => {});
+      }
     });
     try {
       const page: Page = new Page(launched.cdp, await this.#attach(launched), {
@@ -279,8 +682,15 @@ export class Browser implements BrowserView {
           width: metadata.deviceWidth,
           height: metadata.deviceHeight,
         };
+        const hold = this.#hold;
+        if (hold) {
+          // While the user holds the browser, only their own view sees it,
+          // and no frame is kept for a view that opens later.
+          hold.view?.events.frame(frame);
+          return;
+        }
         this.#lastFrame = frame;
-        for (const watcher of this.#watchers) watcher(frame);
+        for (const view of this.#views) view.events.frame(frame);
       });
       launched.cdp.on("Fetch.requestPaused", (params, from) => {
         if (from !== page.session) return;
@@ -327,7 +737,7 @@ export class Browser implements BrowserView {
           .catch(() => {});
       });
       // A view left open across a restart of Chrome goes on showing it.
-      if (this.#watchers.size > 0) await this.#cast(page).catch(() => {});
+      if (this.#views.size > 0) await this.#cast(page).catch(() => {});
       return page;
     } catch (error) {
       this.#launched = null;

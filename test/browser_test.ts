@@ -12,8 +12,11 @@ import {
   inputCommand,
   keyInputs,
   parseBrowserInput,
+  parseViewControl,
   tapInputs,
+  type ViewState,
 } from "../src/browser/view.ts";
+import { exactOrigin } from "../src/web/auth.ts";
 import { DatabaseSync } from "node:sqlite";
 import { siteAllows, sitesOf } from "../src/browser/sites.ts";
 import { heldTitle } from "../src/client/held-model.ts";
@@ -24,6 +27,7 @@ import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { browserConfig } from "../src/config.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
+import type { HostNotification } from "../src/host/types.ts";
 import { PageAssets } from "../src/web/assets.ts";
 import { serve } from "../src/web/server.ts";
 import { FakeDriver } from "./fake-driver.ts";
@@ -497,21 +501,43 @@ Deno.test("a second session is told who holds the browser, and release frees it"
   await browser.close();
 });
 
-Deno.test("the user's view starts Chrome with no holder, and gets every frame", async () => {
-  const chrome = fakeChrome();
-  const browser = browserOn(chrome);
+/** A view of the browser as the web half opens one, recording what it is told. */
+function viewOf(browser: Browser, user = "alice@example.com") {
   const frames: { data: string; width: number; height: number }[] = [];
-  const stop = browser.watch((frame) => frames.push(frame));
-  await until(() => chrome.methods().includes("Page.startScreencast"));
-  assertEquals(chrome.launches, 1);
-  assertEquals(browser.holder(), null, "watching is not holding");
+  const states: ViewState[] = [];
+  const viewer = browser.open(user, {
+    frame: (frame) => frames.push(frame),
+    state: (state) => states.push(state),
+  });
+  return {
+    viewer,
+    frames,
+    states,
+    get hold() {
+      return states.at(-1)?.hold ?? null;
+    },
+  };
+}
 
+function frame(chrome: ReturnType<typeof fakeChrome>, data: string) {
   chrome.emit("Page.screencastFrame", {
-    data: "AAAA",
+    data,
     sessionId: 7,
     metadata: { deviceWidth: 800, deviceHeight: 600 },
   });
-  assertEquals(frames, [{ data: "AAAA", width: 800, height: 600 }]);
+}
+
+Deno.test("the user's view starts Chrome with no holder, and gets every frame", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const view = viewOf(browser);
+  await until(() => chrome.methods().includes("Page.startScreencast"));
+  assertEquals(chrome.launches, 1);
+  assertEquals(browser.holder(), null, "watching is not holding");
+  assertEquals(view.hold, null);
+
+  frame(chrome, "AAAA");
+  assertEquals(view.frames, [{ data: "AAAA", width: 800, height: 600 }]);
   await until(() => chrome.methods().includes("Page.screencastFrameAck"));
   assertEquals(
     chrome.sent.findLast(({ method }) => method === "Page.screencastFrameAck")
@@ -520,9 +546,8 @@ Deno.test("the user's view starts Chrome with no holder, and gets every frame", 
   );
 
   // A second view opens on the picture there is, and starts nothing again.
-  const second: unknown[] = [];
-  const stopSecond = browser.watch((frame) => second.push(frame));
-  assertEquals(second.length, 1);
+  const second = viewOf(browser);
+  assertEquals(second.frames.length, 1);
   await browser.page("one");
   assertEquals(
     chrome.methods().filter((method) => method === "Page.startScreencast")
@@ -530,14 +555,14 @@ Deno.test("the user's view starts Chrome with no holder, and gets every frame", 
     1,
   );
 
-  stopSecond();
+  second.viewer.close();
   assert(!chrome.methods().includes("Page.stopScreencast"));
-  stop();
+  view.viewer.close();
   assert(chrome.methods().includes("Page.stopScreencast"));
   await browser.close();
 });
 
-Deno.test("the user's mouse, keys and address reach the tab", async () => {
+Deno.test("a view watches: its input reaches the tab only once it takes the browser over", async () => {
   const chrome = fakeChrome({
     "Page.getNavigationHistory": () => ({
       currentIndex: 1,
@@ -545,20 +570,353 @@ Deno.test("the user's mouse, keys and address reach the tab", async () => {
     }),
   });
   const browser = browserOn(chrome);
-  browser.input({ kind: "text", text: "dropped: Chrome is not running" });
-  assertEquals(chrome.launches, 0);
-  await browser.page("one");
+  const view = viewOf(browser);
+  await until(() => chrome.methods().includes("Page.startScreencast"));
+  view.viewer.input({ kind: "text", text: "dropped: only watching" });
+  view.viewer.input({ kind: "navigate", url: "https://example.com/" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(!chrome.methods().includes("Input.insertText"));
+  assert(!chrome.methods().includes("Page.navigate"));
 
-  browser.input({ kind: "text", text: "tea" });
-  browser.input({ kind: "navigate", url: "https://example.com/" });
-  browser.input({ kind: "back" });
+  const secret = await view.viewer.takeOver();
+  assert(/^[0-9a-f]{64}$/.test(secret));
+  assertEquals(view.hold?.yours, true);
+  assertEquals(view.hold?.by, "alice@example.com");
+  view.viewer.input({ kind: "text", text: "tea" });
+  view.viewer.input({ kind: "navigate", url: "https://example.com/" });
+  view.viewer.input({ kind: "back" });
   await until(() => chrome.methods().includes("Page.navigateToHistoryEntry"));
   const last = (method: string) =>
     chrome.sent.findLast((each) => each.method === method)?.params;
   assertEquals(last("Input.insertText"), { text: "tea" });
   assertEquals(last("Page.navigate"), { url: "https://example.com/" });
   assertEquals(last("Page.navigateToHistoryEntry"), { entryId: 10 });
+
+  await view.viewer.handBack();
+  assertEquals(view.hold, null);
+  const sent = chrome.sent.length;
+  view.viewer.input({ kind: "text", text: "dropped again" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(
+    !chrome.sent.slice(sent).some(({ method }) =>
+      method === "Input.insertText"
+    ),
+  );
   await browser.close();
+});
+
+Deno.test("a take-over waits for the tool at work, then sessions are refused until it is handed back", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one");
+  await tools.get("browser_snapshot")!.run({});
+  assertEquals(browser.holder(), "one");
+  const view = viewOf(browser);
+
+  // A tool at work when the user takes over finishes first.
+  let finish = () => {};
+  const working = browser.act(
+    "one",
+    null,
+    "use",
+    () =>
+      new Promise<string>((resolve) => {
+        finish = () => resolve("done");
+      }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  let taken = false;
+  const taking = view.viewer.takeOver().then(() => taken = true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert(!taken, "the take-over waits for the act in the tab");
+  finish();
+  assertEquals(await working, "done");
+  await taking;
+  assert(taken);
+
+  const holds: unknown[] = [];
+  browser.onHold((change) => holds.push(change));
+  const reads = () =>
+    chrome.methods().filter((m) =>
+      m === "Accessibility.getFullAXTree" || m === "Page.captureScreenshot"
+    ).length;
+  const readsBefore = reads();
+  for (
+    const name of ["browser_snapshot", "browser_screenshot", "browser_click"]
+  ) {
+    const refused = await tools.get(name)!.run({ ref: 1 });
+    assert(refused.isError, name);
+    assert(refused.text.includes("The user has taken over the browser"), name);
+  }
+  // Another session is refused the same way, not told the first holds it.
+  const two = await toolsFor(browser, "two").get("browser_snapshot")!.run({});
+  assert(two.text.includes("The user has taken over the browser"));
+  assertEquals(
+    browser.holder(),
+    "one",
+    "the session's hold is set aside, kept",
+  );
+  assertEquals(reads(), readsBefore, "no read reached the tab meanwhile");
+
+  await view.viewer.handBack();
+  assertEquals(holds, [{
+    type: "end",
+    by: "alice@example.com",
+    session: "one",
+    reason: "handed-back",
+    origin: "https://example.com",
+  }]);
+  const after = await tools.get("browser_snapshot")!.run({});
+  assert(!after.isError, after.text);
+  assert(
+    after.text.startsWith(
+      "The user handed the browser back. The tab is on https://example.com.",
+    ),
+    after.text,
+  );
+  assert(
+    !(await tools.get("browser_snapshot")!.run({})).text.includes("handed"),
+    "told once",
+  );
+  await browser.close();
+});
+
+Deno.test("while the user holds the browser, no other view is sent a frame, nor kept one", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const mine = viewOf(browser);
+  const other = viewOf(browser);
+  await until(() => chrome.methods().includes("Page.startScreencast"));
+  frame(chrome, "before");
+  assertEquals(other.frames.length, 1);
+
+  await mine.viewer.takeOver();
+  assertEquals(other.hold?.yours, false);
+  frame(chrome, "secret");
+  assertEquals(mine.frames.at(-1)?.data, "secret");
+  assertEquals(other.frames.map(({ data }) => data), ["before"]);
+  // A view opened meanwhile is shown nothing, not the last picture.
+  const late = viewOf(browser);
+  assertEquals(late.frames, []);
+  frame(chrome, "secret again");
+  assertEquals(late.frames, []);
+
+  const casts = chrome.methods().filter((m) => m === "Page.startScreencast")
+    .length;
+  await mine.viewer.handBack();
+  // The cast is started afresh, so the others are sent the page as it is.
+  assert(chrome.methods().includes("Page.stopScreencast"));
+  assertEquals(
+    chrome.methods().filter((m) => m === "Page.startScreencast").length,
+    casts + 1,
+  );
+  const opened = viewOf(browser);
+  assertEquals(opened.frames, [], "no picture from the hold is replayed");
+  frame(chrome, "after");
+  assertEquals(other.frames.at(-1)?.data, "after");
+  await browser.close();
+});
+
+Deno.test("a hold whose view went away is picked up only by the same user with its secret, which then changes", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const first = viewOf(browser);
+  const secret = await first.viewer.takeOver();
+  first.viewer.close();
+  const watcher = viewOf(browser);
+  assertEquals(watcher.hold?.away, true);
+
+  const stranger = viewOf(browser, "mallory@example.com");
+  assertEquals(await stranger.viewer.resume(secret), null);
+  const guess = viewOf(browser);
+  assertEquals(await guess.viewer.resume("0".repeat(64)), null);
+  assertEquals(guess.hold?.yours, false);
+
+  const back = viewOf(browser);
+  const next = await back.viewer.resume(secret);
+  assert(next !== null && next !== secret);
+  assertEquals(back.hold?.yours, true);
+  assertEquals(back.hold?.away, false);
+  // The secret it was resumed with is dead.
+  back.viewer.close();
+  const again = viewOf(browser);
+  assertEquals(await again.viewer.resume(secret), null);
+  assert(await again.viewer.resume(next!));
+  await browser.close();
+});
+
+Deno.test("input queued by a view is dropped if the view goes before its turn, and a second view takes over", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const phone = viewOf(browser);
+  const laptop = viewOf(browser);
+  await phone.viewer.takeOver();
+  // Queued, then the view goes (iOS dropped the socket) before its turn.
+  phone.viewer.input({ kind: "text", text: "queued" });
+  phone.viewer.close();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(!chrome.methods().includes("Input.insertText"));
+  assertEquals(laptop.hold?.away, true);
+
+  // Taking it over from another view moves it there.
+  const other = viewOf(browser);
+  await other.viewer.takeOver();
+  await laptop.viewer.takeOver();
+  assertEquals(other.hold?.yours, false);
+  assertEquals(laptop.hold?.yours, true);
+  other.viewer.input({ kind: "text", text: "not the holder" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(!chrome.methods().includes("Input.insertText"));
+  await browser.close();
+});
+
+Deno.test("a take-over ends by itself: with no input, after its time, or when its view stays away", async () => {
+  let now = 1_000_000;
+  const make = () => {
+    const chrome = fakeChrome();
+    const browser = new Browser({
+      executable: "chrome",
+      profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+      launch: chrome.launch,
+      settleMs: 0,
+      now: () => now,
+      takeOver: { idleMs: 40, totalMs: 1000, graceMs: 20 },
+    });
+    const ends: string[] = [];
+    browser.onHold((change) => {
+      if (change.type === "end") ends.push(change.reason);
+    });
+    return { browser, ends };
+  };
+  const tick = async (ms: number) => {
+    now += ms;
+    await new Promise((resolve) => setTimeout(resolve, ms + 15));
+  };
+
+  const idle = make();
+  await viewOf(idle.browser).viewer.takeOver();
+  await tick(50);
+  await until(() => idle.ends.length === 1);
+  assertEquals(idle.ends, ["idle"]);
+  assertEquals(idle.browser.hold(), null);
+  await idle.browser.close();
+
+  const away = make();
+  const view = viewOf(away.browser);
+  await view.viewer.takeOver();
+  view.viewer.close();
+  await tick(25);
+  await until(() => away.ends.length === 1);
+  assertEquals(away.ends, ["away"]);
+  await away.browser.close();
+});
+
+Deno.test("a session's release while the user holds the browser leaves their page alone", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  await browser.page("one");
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  const navigations = chrome.methods().filter((m) => m === "Page.navigate")
+    .length;
+  await browser.release("one");
+  assertEquals(browser.holder(), null);
+  assertEquals(
+    chrome.methods().filter((m) => m === "Page.navigate").length,
+    navigations,
+  );
+  await view.viewer.handBack();
+  assertEquals(browser.takeReturned("one"), null, "nobody to tell");
+  await browser.close();
+});
+
+Deno.test("a session kept to sites, handed back a tab elsewhere, may only go back to its own", async () => {
+  let url = "https://accounts.example.org/done";
+  const chrome = fakeChrome({
+    "Page.getFrameTree": () => ({ frameTree: { frame: { id: "main", url } } }),
+  });
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one", () => null, ["example.com"]);
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  await view.viewer.handBack();
+
+  for (
+    const name of ["browser_snapshot", "browser_screenshot", "browser_click"]
+  ) {
+    const refused = await tools.get(name)!.run({ ref: 1 });
+    assert(refused.isError, name);
+    assert(
+      refused.text.includes("The tab is on https://accounts.example.org"),
+      refused.text,
+    );
+  }
+  const back = await tools.get("browser_navigate")!.run({
+    url: "https://example.com/",
+  });
+  assert(!back.isError, back.text);
+  url = "https://example.com/";
+  assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+  await browser.close();
+});
+
+Deno.test("a view asks only to take over, resume with a well-formed secret, or hand back", () => {
+  assertEquals(parseViewControl({ kind: "take-over" }), { kind: "take-over" });
+  assertEquals(parseViewControl({ kind: "hand-back" }), { kind: "hand-back" });
+  const secret = "a".repeat(64);
+  assertEquals(parseViewControl({ kind: "resume", secret }), {
+    kind: "resume",
+    secret,
+  });
+  assertEquals(parseViewControl({ kind: "resume", secret: "short" }), null);
+  assertEquals(parseViewControl({ kind: "resume" }), null);
+  assertEquals(parseViewControl({ kind: "text", text: "x" }), null);
+  assertEquals(parseViewControl("take-over"), null);
+});
+
+Deno.test("a view's socket must come from helm's own page at exactly its address", () => {
+  const headers = (entries: Record<string, string>) => new Headers(entries);
+  assert(exactOrigin(
+    headers({ origin: "http://127.0.0.1:4780", host: "127.0.0.1:4780" }),
+    "local",
+  ));
+  assert(
+    !exactOrigin(
+      headers({ origin: "https://127.0.0.1:4780", host: "127.0.0.1:4780" }),
+      "local",
+    ),
+    "the scheme counts",
+  );
+  assert(
+    !exactOrigin(
+      headers({ origin: "http://127.0.0.1:9999", host: "127.0.0.1:4780" }),
+      "local",
+    ),
+  );
+  assert(exactOrigin(
+    headers({
+      origin: "https://mac.tailnet.ts.net",
+      host: "mac.tailnet.ts.net",
+    }),
+    "alice@example.com",
+  ));
+  assert(
+    !exactOrigin(
+      headers({
+        origin: "http://mac.tailnet.ts.net",
+        host: "mac.tailnet.ts.net",
+      }),
+      "alice@example.com",
+    ),
+    "the tailnet is served over HTTPS",
+  );
+  assert(!exactOrigin(headers({ host: "127.0.0.1:4780" }), "local"));
+  assert(
+    !exactOrigin(
+      headers({ origin: "null", host: "127.0.0.1:4780" }),
+      "local",
+    ),
+  );
 });
 
 Deno.test("a key that types carries its text; one held with Command does not", () => {
@@ -856,6 +1214,7 @@ function served(host: AgentHost) {
   });
   const base = `127.0.0.1:${server.port}`;
   return {
+    base,
     stop: () => server.stop(),
     /** Resolves with the open socket, or rejects if helm refuses it. */
     open(origin = `http://${base}`): Promise<WebSocket> {
@@ -872,7 +1231,7 @@ function served(host: AgentHost) {
   };
 }
 
-Deno.test("the page's view of the browser: frames out as size then picture, input back", async () => {
+Deno.test("the page's view of the browser: frames out as size then picture, input back once taken over", async () => {
   const helm = await rig();
   const web = served(helm.host);
   try {
@@ -880,15 +1239,38 @@ Deno.test("the page's view of the browser: frames out as size then picture, inpu
     socket.binaryType = "arraybuffer";
     const got: (string | ArrayBuffer)[] = [];
     socket.onmessage = (event) => got.push(event.data);
+    const json = () =>
+      got.filter((each): each is string => typeof each === "string")
+        .map((each) => JSON.parse(each));
     await until(() => helm.chrome.methods().includes("Page.startScreencast"));
+    assertEquals(json()[0], { type: "state", hold: null });
     helm.chrome.emit("Page.screencastFrame", {
       data: btoa("jpeg"),
       sessionId: 1,
       metadata: { deviceWidth: 800, deviceHeight: 600 },
     });
-    await until(() => got.length === 2);
-    assertEquals(JSON.parse(got[0] as string), { width: 800, height: 600 });
-    assertEquals(new TextDecoder().decode(got[1] as ArrayBuffer), "jpeg");
+    await until(() => got.length === 3);
+    assertEquals(JSON.parse(got[1] as string), {
+      type: "size",
+      width: 800,
+      height: 600,
+    });
+    assertEquals(new TextDecoder().decode(got[2] as ArrayBuffer), "jpeg");
+
+    // Watching: input is dropped.
+    socket.send(JSON.stringify({ kind: "text", text: "not yet" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert(!helm.chrome.methods().includes("Input.insertText"));
+
+    const notes: HostNotification[] = [];
+    const unsubscribe = helm.host.subscribe((note) => notes.push(note));
+    socket.send(JSON.stringify({ kind: "take-over" }));
+    await until(() => json().some((m) => m.type === "held"));
+    const held = json().find((m) => m.type === "held");
+    assert(/^[0-9a-f]{64}$/.test(held.secret));
+    assertEquals(json().findLast((m) => m.type === "state").hold.yours, true);
+    assertEquals(helm.host.describe().browserHold?.by, "local");
+    assert(notes.some((n) => n.type === "browser-hold" && n.hold !== null));
 
     socket.send(JSON.stringify({ kind: "text", text: "tea" }));
     socket.send(JSON.stringify({ kind: "evaluate", expression: "1" }));
@@ -898,9 +1280,60 @@ Deno.test("the page's view of the browser: frames out as size then picture, inpu
       !helm.chrome.methods().some((method) => method.startsWith("Runtime")),
     );
 
+    socket.send(JSON.stringify({ kind: "hand-back" }));
+    await until(() =>
+      notes.some((n) => n.type === "browser-hold" && n.hold === null)
+    );
+    assertEquals(helm.host.describe().browserHold, undefined);
+    unsubscribe();
+
     socket.close();
     await until(() => helm.chrome.methods().includes("Page.stopScreencast"));
     await assertRejects(() => web.open("http://elsewhere.example"));
+    await assertRejects(
+      () => web.open(`https://${web.base}`),
+      Error,
+      "refused",
+    );
+  } finally {
+    await web.stop();
+    await helm.stop();
+  }
+});
+
+Deno.test("the user's take-over is in the log of the session it set aside, with no more than who and where", async () => {
+  const helm = await rig();
+  const web = served(helm.host);
+  try {
+    const session = await helm.session();
+    await session.allow();
+    assert(!(await session.tools.get("browser_snapshot")!.run({})).isError);
+    const socket = await web.open();
+    const got: string[] = [];
+    socket.onmessage = (event) => {
+      if (typeof event.data === "string") got.push(event.data);
+    };
+    socket.send(JSON.stringify({ kind: "take-over" }));
+    await until(() => got.some((m) => JSON.parse(m).type === "held"));
+    socket.send(JSON.stringify({ kind: "text", text: "hunter2" }));
+    await until(() => helm.chrome.methods().includes("Input.insertText"));
+    socket.send(JSON.stringify({ kind: "hand-back" }));
+    await until(() => helm.browser.hold() === null);
+    const events = helm.host.eventsTail(session.id, 200).events.filter((
+      event,
+    ) => event.kind === "helm.browser");
+    const texts = events.map((event) => event.text);
+    assert(
+      texts.includes("The user took over helm's browser from this session"),
+    );
+    assert(
+      texts.includes(
+        "The user handed helm's browser back, on https://example.com",
+      ),
+      JSON.stringify(texts),
+    );
+    assert(!JSON.stringify(events).includes("hunter2"));
+    socket.close();
   } finally {
     await web.stop();
     await helm.stop();

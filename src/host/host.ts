@@ -192,7 +192,15 @@ import {
   browserTools,
   LOCKED_NOTE,
 } from "./browser-tools.ts";
-import type { Browser } from "../browser/browser.ts";
+import type { Browser, HoldChange, HoldEnd } from "../browser/browser.ts";
+
+/** Why a take-over of the browser ended, for the session's log. */
+const HOLD_END_TEXT: Record<Exclude<HoldEnd, "handed-back">, string> = {
+  idle: "no input for a while",
+  time: "its time was up",
+  away: "the user's view went away",
+  chrome: "Chrome stopped",
+};
 import { siteAllows, SITES_MAX } from "../browser/sites.ts";
 import type { BrowserView } from "../browser/view.ts";
 import {
@@ -1628,6 +1636,7 @@ export class AgentHost implements HostApi {
         if (sessionId) this.#updateSession(sessionId, {}, false);
       }
     });
+    this.#browser?.onHold((change) => this.#browserHoldChanged(change));
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
     this.#pool = new AccountPool(
@@ -2924,6 +2933,7 @@ export class AgentHost implements HostApi {
     return {
       ...(machines.length > 0 ? { machines } : {}),
       ...(this.#browser ? { browser: true } : {}),
+      ...(this.#browser?.hold() ? { browserHold: this.#browser.hold()! } : {}),
       ...(this.#indicatorConfig?.key ? { indicatorKey: true } : {}),
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: this.#pool.allModels(),
@@ -4186,6 +4196,37 @@ export class AgentHost implements HostApi {
 
   browserView(): BrowserView | undefined {
     return this.#browser ?? undefined;
+  }
+
+  /**
+   * The user took the browser over, or it ended: every page is told, and the
+   * session it set aside has it in its log, as the user's act. Only who, when
+   * and the site the tab was left on: never what they typed or saw.
+   */
+  #browserHoldChanged(change: HoldChange): void {
+    this.#notify({ type: "browser-hold", hold: this.#browser?.hold() ?? null });
+    if (change.session === null || !this.#store.session(change.session)) {
+      return;
+    }
+    const text = change.type === "start"
+      ? "The user took over helm's browser from this session"
+      : change.reason === "handed-back"
+      ? `The user handed helm's browser back${
+        change.origin ? `, on ${change.origin}` : ""
+      }`
+      : `The user's take-over of helm's browser ended (${
+        HOLD_END_TEXT[change.reason]
+      })${change.origin ? `, on ${change.origin}` : ""}`;
+    this.#append(
+      change.session,
+      helmEvent("helm.browser", "system", text, {
+        takeOver: change.type,
+        by: change.by,
+        ...(change.type === "end"
+          ? { reason: change.reason, origin: change.origin }
+          : {}),
+      }),
+    );
   }
 
   panelHtml(id: string): string | undefined {
@@ -5592,6 +5633,7 @@ export class AgentHost implements HostApi {
       limits: this.#store.limits(),
       spareRuns: this.#spare.recentRuns(20),
       keepAwake: this.#keepAwake?.status() ?? null,
+      browserHold: this.#browser?.hold() ?? null,
       now: Date.now(),
     };
   }

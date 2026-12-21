@@ -1133,6 +1133,24 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * While the user has helm's browser in their hands, every page of theirs
+   * says so, and opens it in a tap.
+   */
+  #browserHoldPill(): TemplateResult | typeof nothing {
+    const hold = this.#description?.browserHold;
+    if (!hold) return nothing;
+    return html`
+      <button
+        class="pill current browser-hold-pill"
+        title="You have taken over helm's browser (${hold.by}). Open it"
+        @click="${() => location.hash = "#/browser"}"
+      >
+        Browser: yours
+      </button>
+    `;
+  }
+
   #headerMore(): TemplateResult {
     const key = "header";
     const waiting = this.#claims?.next ?? 0;
@@ -1483,6 +1501,12 @@ export class HelmApp extends LitElement {
         break;
       case "machines":
         if (this.#description) this.#description.machines = message.machines;
+        break;
+      case "browser-hold":
+        if (this.#description) {
+          if (message.hold) this.#description.browserHold = message.hold;
+          else delete this.#description.browserHold;
+        }
         break;
       case "templates":
         if (this.#description) {
@@ -5357,6 +5381,7 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
+          ${this.#browserHoldPill()}
           ${this.#headerMore()}
           <div class="new-split">
             <button

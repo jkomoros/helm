@@ -1,6 +1,7 @@
 # Design: the user's hands in helm's browser, from anywhere
 
-Status: design, not built. Builds on `docs/browser.md`, whose rules bind it.
+Status: slice 1 built (`docs/browser.md`, "In the page"); slices 2 to 4 not yet.
+Builds on `docs/browser.md`, whose rules bind it.
 
 ## The ask
 
@@ -471,7 +472,11 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    document on an allowed site) and the navigate-only rule; idle and total
    timeouts; indicators in the view, the header and the indicator state; audit
    events with origins only. The fingerprint table re-run with a view and a
-   hold. Tests against `test/fake-driver.ts` and a fake `Launched`.
+   hold. Tests against `test/fake-driver.ts` and a fake `Launched`. _As built
+   (#231):_ the limits are constants (5 min, 30 min, 2 min), not yet config; a
+   take-over with no session set aside is in no log, only shown; the fingerprint
+   table was not re-run, since slice 1 sends Chrome nothing it did not send
+   before (the cast is stopped and started, as when a view opens).
 2. **Phone comfort.** Pinch and pan, double-tap zoom, a tap ring. JS dialogs as
    sheets. Popups kept, attached and switchable while the human holds. Each
    tested on controlled pages.

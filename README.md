@@ -1440,7 +1440,9 @@ A session the human allows acts in a Chrome they are signed in to
   asked for and was given, on where the tab goes, by the browser's own network
   layer; one holder at a time; no debugging port, so nothing reaches the browser
   but through helm; a password field is not typed into; a sandboxed session, and
-  one in a mode that asks for nothing, cannot have it.
+  one in a mode that asks for nothing, cannot have it. A view of the browser
+  only watches until the user takes it over; meanwhile sessions are refused and
+  no other view is sent a frame.
 - **Not enforced:** an agent running as the same user can start a Chrome of its
   own on the profile directory, as it can read `data/local-key`. The grant stops
   an agent that does not go looking. Sign in there only to accounts you would

@@ -3511,9 +3511,20 @@ export interface ProviderDescription {
   pausedProfiles?: string[];
 }
 
+/** The user has helm's browser in their hands, from a view of theirs. */
+export interface BrowserHold {
+  /** The authorized user (a Tailscale login, or "local"). */
+  by: string;
+  since: number;
+  /** The session it set aside, if one held the browser. */
+  session: string | null;
+}
+
 export interface HostDescription {
   /** Whether this helm has a browser to let sessions use. */
   browser?: boolean;
+  /** The user's take-over of the browser, if there is one. */
+  browserHold?: BrowserHold;
   /** Whether the config's indicator names a key command (Status light key). */
   indicatorKey?: boolean;
   /** In the order the page offers them; the first is the default. */
@@ -3663,6 +3674,8 @@ export type HostNotification =
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
+  /** The user took helm's browser over, or it ended. */
+  | { type: "browser-hold"; hold: BrowserHold | null }
   | { type: "account"; profile: string; account: ProfileAccount }
   /** A profile was found signed out, or signed in again. */
   | { type: "login"; profile: string; signedIn: boolean }

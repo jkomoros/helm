@@ -46,6 +46,9 @@ const IGNORES = `# Written by helm's backup; edits are overwritten.
 # Backed up as text in ${EXPORT_DIR}/. \`deno task restore\` rebuilds it.
 # Copies of it set aside by hand (helm-before-x.db) stay local.
 /helm*.db*
+# Kept versions of what agents showed (docs/artifacts.md): bytes that may run
+# to gigabytes, local to this Mac.
+/artifacts/
 *.log
 .DS_Store
 `;

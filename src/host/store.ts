@@ -38,6 +38,7 @@ import type { WatchEntry } from "./lifecycle-watch.ts";
 import {
   type ApprovalAsk,
   type ArchiveRequest,
+  type ArtifactVersionRow,
   type BrowserHandOver,
   type Command,
   DEFAULT_WORKSPACE,
@@ -292,6 +293,33 @@ CREATE TABLE IF NOT EXISTS panels (
   files TEXT
 );
 CREATE INDEX IF NOT EXISTS panels_by_status ON panels (status, session_id);
+-- The versions of a session's artifacts: bytes helm snapshotted, kept by
+-- content hash in the data directory (docs/artifacts.md). An index of what
+-- was seen when; what the agent meant is in the log (helm.artifact.published).
+CREATE TABLE IF NOT EXISTS artifact_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  -- "a<n>" for one the agent published, else "path:<path>" or "panel:<id>".
+  artifact TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT,
+  panel_id TEXT,
+  title TEXT NOT NULL,
+  note TEXT,
+  -- The log's place of what brought it: the message, the call, the panel.
+  seq INTEGER NOT NULL,
+  -- published | named | panel | seen
+  origin TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifact_versions_by_session
+  ON artifact_versions (session_id, artifact, version);
+CREATE INDEX IF NOT EXISTS artifact_versions_by_hash
+  ON artifact_versions (sha256);
 -- The linked machines a human lets a session run commands on.
 CREATE TABLE IF NOT EXISTS session_machines (
   session_id TEXT NOT NULL,
@@ -470,6 +498,26 @@ function sourceFromRow(row: Row): PanelSource | undefined {
   return typeof row.source === "string"
     ? JSON.parse(row.source) as PanelSource
     : undefined;
+}
+
+function versionFromRow(row: Row): ArtifactVersionRow {
+  return {
+    id: row.id as number,
+    sessionId: row.session_id as string,
+    artifact: row.artifact as string,
+    version: row.version as number,
+    kind: row.kind as ArtifactVersionRow["kind"],
+    ...(row.path === null ? {} : { path: row.path as string }),
+    ...(row.panel_id === null ? {} : { panelId: row.panel_id as string }),
+    title: row.title as string,
+    ...(row.note === null ? {} : { note: row.note as string }),
+    seq: row.seq as number,
+    origin: row.origin as ArtifactVersionRow["origin"],
+    sha256: row.sha256 as string,
+    size: row.size as number,
+    type: row.type as string,
+    createdAt: row.created_at as string,
+  };
 }
 
 function panelFromRow(row: Row): OpenPanel {
@@ -2413,6 +2461,172 @@ export class Store {
       id,
     );
     return row ? row.html as string : undefined;
+  }
+
+  /** A session's artifact versions, oldest first. */
+  artifactVersions(sessionId: string): ArtifactVersionRow[] {
+    return this.#all(
+      `SELECT * FROM artifact_versions WHERE session_id = ?
+       ORDER BY artifact, version`,
+      sessionId,
+    ).map(versionFromRow);
+  }
+
+  /** One version, if it is the session's. */
+  artifactVersion(
+    sessionId: string,
+    id: number,
+  ): ArtifactVersionRow | undefined {
+    const row = this.#get(
+      "SELECT * FROM artifact_versions WHERE id = ? AND session_id = ?",
+      id,
+      sessionId,
+    );
+    return row && versionFromRow(row);
+  }
+
+  /** An artifact's newest version. */
+  latestArtifactVersion(
+    sessionId: string,
+    artifact: string,
+  ): ArtifactVersionRow | undefined {
+    const row = this.#get(
+      `SELECT * FROM artifact_versions WHERE session_id = ? AND artifact = ?
+       ORDER BY version DESC LIMIT 1`,
+      sessionId,
+      artifact,
+    );
+    return row && versionFromRow(row);
+  }
+
+  /**
+   * The artifact the agent published whose newest version is this path or
+   * panel, the most lately published first; undefined if none.
+   */
+  publishedArtifactOf(
+    sessionId: string,
+    of: { path: string } | { panelId: string },
+  ): string | undefined {
+    const [column, value] = "path" in of
+      ? ["path", of.path]
+      : ["panel_id", of.panelId];
+    const row = this.#get(
+      `SELECT v.artifact FROM artifact_versions v
+       WHERE v.session_id = ? AND v.artifact LIKE 'a%' AND v.${column} = ?
+         AND v.version = (SELECT max(version) FROM artifact_versions w
+           WHERE w.session_id = v.session_id AND w.artifact = v.artifact)
+       ORDER BY v.id DESC LIMIT 1`,
+      sessionId,
+      value,
+    );
+    return row ? row.artifact as string : undefined;
+  }
+
+  /** The paths of the pages a session's agent published, any version. */
+  publishedPagePaths(sessionId: string): string[] {
+    return this.#all(
+      `SELECT DISTINCT path FROM artifact_versions
+       WHERE session_id = ? AND origin = 'published' AND kind = 'page'
+         AND path IS NOT NULL`,
+      sessionId,
+    ).map((row) => row.path as string);
+  }
+
+  /** How many versions a session's artifacts have. */
+  artifactVersionCount(sessionId: string): number {
+    return this.#get(
+      "SELECT count(*) AS n FROM artifact_versions WHERE session_id = ?",
+      sessionId,
+    )!.n as number;
+  }
+
+  /** The session a panel is of, open or closed. */
+  sessionOfPanel(id: string): string | undefined {
+    const row = this.#get("SELECT session_id FROM panels WHERE id = ?", id);
+    return row ? row.session_id as string : undefined;
+  }
+
+  /** How many artifacts a session's agent has published. */
+  publishedArtifactCount(sessionId: string): number {
+    return this.#get(
+      `SELECT count(DISTINCT artifact) AS n FROM artifact_versions
+       WHERE session_id = ? AND artifact LIKE 'a%'`,
+      sessionId,
+    )!.n as number;
+  }
+
+  /** Records a version; its number is one past the artifact's newest. */
+  addArtifactVersion(
+    version: Omit<ArtifactVersionRow, "id" | "version" | "createdAt">,
+  ): ArtifactVersionRow {
+    const row = this.#get(
+      `INSERT INTO artifact_versions (session_id, artifact, version, kind,
+         path, panel_id, title, note, seq, origin, sha256, size, type,
+         created_at)
+       VALUES (?, ?, (SELECT coalesce(max(version), 0) + 1
+         FROM artifact_versions WHERE session_id = ? AND artifact = ?),
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING *`,
+      version.sessionId,
+      version.artifact,
+      version.sessionId,
+      version.artifact,
+      version.kind,
+      version.path ?? null,
+      version.panelId ?? null,
+      version.title,
+      version.note ?? null,
+      version.seq,
+      version.origin,
+      version.sha256,
+      version.size,
+      version.type,
+      this.#timestamp(),
+    )!;
+    return versionFromRow(row);
+  }
+
+  /** The bytes every distinct snapshot holds, together. */
+  artifactBytes(): number {
+    return this.#get(
+      `SELECT coalesce(sum(size), 0) AS n FROM (
+         SELECT sha256, max(size) AS size FROM artifact_versions
+         GROUP BY sha256)`,
+    )!.n as number;
+  }
+
+  /**
+   * Versions that may go to keep within the budget, in the order they go:
+   * never an artifact's newest; archived sessions' first, then the oldest.
+   */
+  prunableArtifactVersions(limit: number): ArtifactVersionRow[] {
+    return this.#all(
+      `SELECT v.* FROM artifact_versions v
+       LEFT JOIN sessions s ON s.id = v.session_id
+       WHERE v.version < (SELECT max(version) FROM artifact_versions w
+         WHERE w.session_id = v.session_id AND w.artifact = v.artifact)
+       ORDER BY coalesce(s.archived, 0) DESC, v.created_at, v.id
+       LIMIT ?`,
+      limit,
+    ).map(versionFromRow);
+  }
+
+  /**
+   * Drops a version; returns its hash if no version holds those bytes any
+   * longer, for the caller to delete them.
+   */
+  dropArtifactVersion(id: number): string | undefined {
+    const row = this.#get(
+      "DELETE FROM artifact_versions WHERE id = ? RETURNING sha256",
+      id,
+    );
+    if (!row) return undefined;
+    const sha = row.sha256 as string;
+    const still = this.#get(
+      "SELECT 1 AS n FROM artifact_versions WHERE sha256 = ? LIMIT 1",
+      sha,
+    );
+    return still ? undefined : sha;
   }
 
   /** A closed panel's last html; undefined unless it is closed. */

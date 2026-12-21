@@ -132,6 +132,12 @@ export interface HelmConfig {
    */
   nameSessions: boolean;
   /**
+   * Versions of artifacts (docs/artifacts.md): the bytes all kept versions
+   * may hold together. Past it, the oldest go, archived sessions' first,
+   * never an artifact's newest. Default 2 GB.
+   */
+  artifacts: { maxBytes: number };
+  /**
    * Antigravity's processes run under helm's keeper, so that a restart of
    * helm does not cut their turns off (docs/keeper.md). On unless false.
    */
@@ -575,6 +581,28 @@ export const DEFAULT_BROWSER_CONFIG: BrowserConfig = {
   executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   profileDir: "~/Library/Application Support/helm/browser-profile",
 };
+
+/** `artifacts` in the config: `{ maxBytes }`, a whole number of bytes. */
+export function artifactsConfig(raw: unknown): { maxBytes: number } {
+  const fallback = 2 * 1024 * 1024 * 1024;
+  if (raw === undefined) return { maxBytes: fallback };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: artifacts must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of Object.keys(given)) {
+    if (key !== "maxBytes") {
+      throw new Error(`helm config: unknown artifacts.${key}`);
+    }
+  }
+  const max = given.maxBytes ?? fallback;
+  if (typeof max !== "number" || !Number.isInteger(max) || max < 0) {
+    throw new Error(
+      "helm config: artifacts.maxBytes must be a whole number of bytes",
+    );
+  }
+  return { maxBytes: max };
+}
 
 export function browserConfig(raw: unknown): BrowserConfig {
   const config = { ...DEFAULT_BROWSER_CONFIG };
@@ -1465,6 +1493,7 @@ export function resolveConfig(
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     nameSessions: raw.nameSessions !== false,
+    artifacts: artifactsConfig(raw.artifacts),
     keeper: raw.keeper !== false,
     suggestTemplates: raw.suggestTemplates !== false,
     claudeExecutable: typeof raw.claudeExecutable === "string"

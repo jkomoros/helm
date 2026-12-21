@@ -236,7 +236,7 @@ Deno.test("the host lists a session's artifacts from its log and panels, and kee
     "open",
   );
   // Open: not viewable read-only; its card is live on the page.
-  assertEquals(r.host.closedPanelHtml(panelId), undefined);
+  assertEquals(await r.host.pastPanelHtml(panelId), undefined);
   const refusedOpen = await fetch(`${r.base}${pastPanelHref(panelId)}`, {
     headers: { "sec-fetch-site": "same-origin" },
   });
@@ -253,7 +253,7 @@ Deno.test("the host lists a session's artifacts from its log and panels, and kee
     list.artifacts.find((each) => each.kind === "panel")!.panelStatus,
     "closed",
   );
-  assertEquals(r.host.closedPanelHtml(panelId), "<p>dial v2</p>");
+  assertEquals(await r.host.pastPanelHtml(panelId), "<p>dial v2</p>");
 
   // Only helm's own page loads it, under a panel's policy, with no media.
   const page = await fetch(`${r.base}${pastPanelHref(panelId)}`, {

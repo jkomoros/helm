@@ -955,16 +955,25 @@ export function createHandler(options: WebServerOptions) {
   };
 
   /**
-   * A closed panel's last page, viewed again from the session's artifacts:
+   * A closed panel's last page, or a kept version of a panel's page, viewed
+   * again from the session's artifacts:
    * only by helm's own page, under a panel's policy, with no capability to
    * read media or files, and nothing it offers can be sent.
    */
-  const pastPanel = (request: Request, url: URL): Response => {
+  const pastPanel = async (request: Request, url: URL): Promise<Response> => {
     if (request.headers.get("sec-fetch-site") !== "same-origin") {
       return new Response("Panels load only in helm's page", { status: 403 });
     }
     const id = parsePastPanelPath(url.pathname);
-    const html = id === undefined ? undefined : host.closedPanelHtml(id);
+    // `?v=` names a kept version of its page, open or closed.
+    const v = url.searchParams.get("v");
+    const version = v !== null && /^\d{1,15}$/.test(v) ? Number(v) : undefined;
+    if (v !== null && version === undefined) {
+      return new Response("Not found", { status: 404 });
+    }
+    const html = id === undefined
+      ? undefined
+      : await host.pastPanelHtml(id, version);
     if (html === undefined) return new Response("Not found", { status: 404 });
     const map = importMap(assets.files.vendor);
     return new Response(panelPage(html, undefined, map), {

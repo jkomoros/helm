@@ -41,6 +41,7 @@ const ALLOWED: Record<string, string> = {
   "show-done": "a rail fold line, rail-sized",
   "artifact-open": "a details rail artifact row: its icon, name and folder",
   "artifact-from": "an artifact row's 'from' line, the meta line's size",
+  "artifact-versions": "an artifact row's 'N versions', the meta line's size",
   "shortcuts-button": "the rail foot's Shortcuts line, rail-sized",
   "parked-line": "a rail line under Needs you",
   "awaiting-head": "the Awaiting section's head line, a fold",

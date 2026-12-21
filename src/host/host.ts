@@ -52,6 +52,19 @@ import {
 } from "./panel-files.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import { artifactsFrom } from "./artifacts.ts";
+import { ArtifactKeeper } from "./artifact-keeper.ts";
+import { modelDirectory } from "./model-paths.ts";
+import {
+  ArtifactBlobs,
+  ARTIFACTS_DIR,
+  parseVersionPath,
+  versionPath,
+} from "./artifact-store.ts";
+import {
+  artifactTools,
+  type Published,
+  type PublishInput,
+} from "./artifact-tools.ts";
 import {
   Bus,
   BUS_BURN,
@@ -608,6 +621,8 @@ export interface HostConfig {
   nameSessions?: boolean;
   /** Where files sent with feedback are kept. Without it they are refused. */
   dataDir?: string;
+  /** The bytes kept artifact versions may hold. Left out, 2 GB. */
+  artifacts?: { maxBytes: number };
   /** The folder dialog's command (`FOLDER_DIALOG`). For tests. */
   folderDialog?: string[];
   /**
@@ -3033,6 +3048,14 @@ export class AgentHost implements HostApi {
   ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
     const session = this.#store.session(sessionId);
     if (!session) return undefined;
+    // A kept version of an image the session showed (`docs/artifacts.md`).
+    const version = parseVersionPath(path);
+    if (version) {
+      const row = this.#store.artifactVersion(sessionId, version.id);
+      if (row?.kind !== "image" || row.path !== version.path) return undefined;
+      const data = this.#artifactKeeper.blobs.getSync(row.sha256);
+      return data && { data, type: row.type };
+    }
     // Where it works, its repository, and where its children work: a parent
     // shows the user what a child made.
     const roots = [
@@ -3044,18 +3067,20 @@ export class AgentHost implements HostApi {
     ];
     const { dataDir } = this.#config;
     if (dataDir) roots.push(join(dataDir, "attachments"));
-    return readLocalImage(path, roots);
+    const image = readLocalImage(path, roots);
+    if (image) this.#seenArtifact(sessionId, path);
+    return image;
   }
 
   /** Each session's named pages, kept until it says something new. */
   #namedPages = new Map<string, { said: number; pages: Set<string> }>();
 
-  localFile(
+  async localFile(
     sessionId: string,
     path: string,
   ): Promise<{ data: Uint8Array<ArrayBuffer>; type: string } | undefined> {
     const session = this.#store.session(sessionId);
-    if (!session) return Promise.resolve(undefined);
+    if (!session) return undefined;
     // The roots its images come from (`localImage`), less helm's attachments,
     // which hold no pages.
     const roots = [
@@ -3076,7 +3101,69 @@ export class AgentHost implements HostApi {
       };
       this.#namedPages.set(sessionId, named);
     }
-    return readLocalFile(path, { roots, tmp: tmpRoots(), pages: named.pages });
+    const pages = new Set([
+      ...named.pages,
+      ...this.#store.publishedPagePaths(sessionId),
+    ]);
+    const scope = { roots, tmp: tmpRoots(), pages };
+    // A kept version of a page: the page from what was kept, and what it
+    // loads beside it from its directory as it is now (`docs/artifacts.md`).
+    const version = parseVersionPath(path);
+    if (version) {
+      const row = this.#store.artifactVersion(sessionId, version.id);
+      if (!row?.path || row.kind !== "page") return undefined;
+      if (row.path === version.path) {
+        const data = await this.#artifactKeeper.blobs.get(row.sha256);
+        return data && { data, type: row.type };
+      }
+      const dir = row.path.slice(0, row.path.lastIndexOf("/") + 1);
+      if (!version.path.startsWith(dir)) return undefined;
+      return readLocalFile(version.path, scope);
+    }
+    const file = await readLocalFile(path, scope);
+    if (file && pages.has(path)) this.#seenArtifact(sessionId, path);
+    return file;
+  }
+
+  /** Keeps a viewed file again if it changed since it was last kept. */
+  #seenArtifact(sessionId: string, path: string): void {
+    const seq = this.#store.session(sessionId)?.lastSeq ?? 0;
+    this.#artifactKeeper.captureSeen(sessionId, path, seq).catch(() => {});
+  }
+
+  /** helm's keeper of artifact versions, made on first use. */
+  #keeperOfArtifacts?: ArtifactKeeper;
+  get #artifactKeeper(): ArtifactKeeper {
+    if (this.#keeperOfArtifacts) return this.#keeperOfArtifacts;
+    const { dataDir } = this.#config;
+    this.#keeperOfArtifacts = new ArtifactKeeper({
+      store: this.#store,
+      blobs: new ArtifactBlobs(
+        dataDir ? join(dataDir, ARTIFACTS_DIR) : undefined,
+      ),
+      places: (sessionId) => {
+        const session = this.#store.session(sessionId);
+        if (!session) return undefined;
+        return {
+          cwd: session.cwd,
+          roots: [
+            session.cwd,
+            session.repoRoot,
+            ...this.#store.childrenOf(sessionId).map((child) => child.cwd),
+          ],
+          tmp: tmpRoots(),
+        };
+      },
+      ...(this.#config.artifacts
+        ? { maxBytes: this.#config.artifacts.maxBytes }
+        : {}),
+    });
+    return this.#keeperOfArtifacts;
+  }
+
+  /** Waits for a session's artifact captures under way: for tests. */
+  artifactsSettled(sessionId: string): Promise<void> {
+    return this.#artifactKeeper.settled(sessionId);
   }
 
   panelMedia(
@@ -3126,6 +3213,29 @@ export class AgentHost implements HostApi {
   ): Promise<PanelMediaFile | undefined> {
     const session = this.#store.session(sessionId);
     if (!session || !path.startsWith("/")) return Promise.resolve(undefined);
+    // A kept version of a model (`docs/artifacts.md`): the model from what
+    // was kept, what it names beside it from its directory as it is now.
+    const version = parseVersionPath(path);
+    if (version) {
+      const row = this.#store.artifactVersion(sessionId, version.id);
+      if (row?.kind !== "model" || !row.path) return Promise.resolve(undefined);
+      if (directory !== modelDirectory(versionPath(row.path, row.id))) {
+        return Promise.resolve(undefined);
+      }
+      if (row.path === version.path) {
+        return this.#artifactKeeper.blobs.open(row.sha256).then((kept) =>
+          kept && { ...kept, type: "application/octet-stream" }
+        );
+      }
+      return openPanelFile(
+        version.path,
+        session.cwd,
+        panelRoots(session),
+        [modelDirectory(row.path)],
+        MODEL_KINDS,
+      );
+    }
+    this.#seenArtifact(sessionId, path);
     return openPanelFile(
       path,
       session.cwd,
@@ -4428,21 +4538,71 @@ export class AgentHost implements HostApi {
   artifacts(sessionId: string): SessionArtifacts | undefined {
     const session = this.#store.session(sessionId);
     if (!session) return undefined;
+    // A capture adds versions without moving the log, so both count.
+    const seq = session.lastSeq * 1e6 +
+      this.#store.artifactVersionCount(sessionId);
     const kept = this.#artifacts.get(sessionId);
-    if (kept?.seq === session.lastSeq) return kept.list;
+    if (kept?.seq === seq) return kept.list;
     const list: SessionArtifacts = {
       sessionId,
       artifacts: artifactsFrom(
         this.#store.messagesWithPaths(sessionId),
         this.#store.sessionPanels(sessionId),
+        this.#store.artifactVersions(sessionId),
       ),
     };
-    this.#artifacts.set(sessionId, { seq: session.lastSeq, list });
+    this.#artifacts.set(sessionId, { seq, list });
     return list;
   }
 
-  closedPanelHtml(id: string): string | undefined {
-    return this.#store.closedPanelHtml(id);
+  async pastPanelHtml(
+    id: string,
+    version?: number,
+  ): Promise<string | undefined> {
+    if (version === undefined) return this.#store.closedPanelHtml(id);
+    // A kept version of a panel's page, open or closed.
+    const owner = this.#store.sessionOfPanel(id);
+    const row = owner ? this.#store.artifactVersion(owner, version) : undefined;
+    if (row?.kind !== "panel" || row.panelId !== id) return undefined;
+    const data = await this.#artifactKeeper.blobs.get(row.sha256);
+    return data && new TextDecoder().decode(data);
+  }
+
+  /**
+   * Publishes what the agent asked (`publish_artifact`), as a version kept
+   * now, and says so in the log: the one record of what it meant.
+   */
+  async #publishArtifact(
+    sessionId: string,
+    input: PublishInput,
+  ): Promise<Published> {
+    const seq = this.#store.session(sessionId)?.lastSeq ?? 0;
+    const done = await this.#artifactKeeper.publish(sessionId, input, seq);
+    const { row } = done;
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.artifact.published",
+        "system",
+        `Published "${row.title}" as artifact ${done.artifact}, version ${row.version}${
+          row.note ? `: ${row.note}` : ""
+        }`,
+        {
+          artifact: done.artifact,
+          version: row.version,
+          versionId: row.id,
+          kind: row.kind,
+          ...(row.path ? { path: row.path } : {}),
+          ...(row.panelId ? { panelId: row.panelId } : {}),
+          title: row.title,
+          ...(row.note ? { note: row.note } : {}),
+          sha256: row.sha256,
+          size: row.size,
+          ...(input.of ? { of: input.of } : {}),
+        },
+      ),
+    );
+    return { artifact: done.artifact, version: row.version, title: row.title };
   }
 
   panelHtml(id: string): string | undefined {
@@ -7707,6 +7867,9 @@ export class AgentHost implements HostApi {
           return declarePanelFiles(files, now.cwd, panelRoots(now));
         },
       }),
+      ...artifactTools({
+        publish: (input) => this.#publishArtifact(session.id, input),
+      }),
       ...(machines
         ? machineTools({
           machines,
@@ -7923,6 +8086,13 @@ export class AgentHost implements HostApi {
       ),
     );
     this.#panelsChanged(sessionId);
+    this.#artifactKeeper.capturePanel(
+      sessionId,
+      panel.id,
+      panel.title,
+      input.html,
+      this.#store.session(sessionId)?.lastSeq ?? 0,
+    ).catch(() => {});
     return {
       id: panel.id,
       ...(panel.home
@@ -7976,6 +8146,15 @@ export class AgentHost implements HostApi {
       ),
     );
     this.#panelsChanged(sessionId);
+    if (change.html !== undefined) {
+      this.#artifactKeeper.capturePanel(
+        sessionId,
+        panelId,
+        panel.title,
+        change.html,
+        this.#store.session(sessionId)?.lastSeq ?? 0,
+      ).catch(() => {});
+    }
   }
 
   /**
@@ -12191,6 +12370,14 @@ export class AgentHost implements HostApi {
     }
     const record = this.#store.appendEvent(sessionId, event);
     this.#notify({ type: "event", event: record });
+    // What a message names is kept as it is now (`docs/artifacts.md`).
+    if (
+      record.kind === "assistant" && record.text?.includes("/") &&
+      this.#config.trial !== true
+    ) {
+      this.#artifactKeeper.captureNamed(sessionId, record.seq, record.text)
+        .catch(() => {});
+    }
     this.#foldOverview(record);
     // Only a fold already made is kept up; one made later reads the log.
     const contextChanged = aboutContext(record) &&

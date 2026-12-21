@@ -9406,6 +9406,34 @@ export class HelmApp extends LitElement {
       <aside class="html-panel" aria-label="Page ${name}">
         <header>
           <h2 title="${panel.path}">${name}</h2>
+          ${panel.versions
+            ? html`
+              <select
+                class="artifact-version"
+                aria-label="Version"
+                title="Its versions: switch to see an earlier one"
+                @change="${(event: Event) => {
+                  const chosen = panel.versions![
+                    (event.target as HTMLSelectElement).selectedIndex
+                  ];
+                  if (!chosen) return;
+                  this.#htmlPanel = {
+                    ...panel,
+                    href: chosen.href,
+                    version: chosen.id,
+                  };
+                  this.requestUpdate();
+                }}"
+              >
+                ${panel.versions.map((each) =>
+                  html`<option ?selected="${
+                    each.id ===
+                      (panel.version ?? null)
+                  }">${each.label}</option>`
+                )}
+              </select>
+            `
+            : nothing}
           <a
             class="icon-button"
             href="${panel.href}"
@@ -9461,6 +9489,7 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
       open: (artifact) => this.#openArtifact(session.id, artifact),
+      versions: (artifact) => this.#openArtifact(session.id, artifact, true),
       goTo: (seq) => this.#goToMessage(session.id, seq),
       ago,
       ...(shown ? { showing: shown } : {}),
@@ -9492,8 +9521,15 @@ export class HelmApp extends LitElement {
   }
 
   /** Opens an artifact again where it first opened. */
-  #openArtifact(sessionId: string, artifact: SessionArtifact): void {
-    const view = artifactView(sessionId, artifact);
+  #openArtifact(
+    sessionId: string,
+    artifact: SessionArtifact,
+    versions = false,
+  ): void {
+    // An open panel's row goes to its card, unless its versions are asked.
+    const toCard = artifact.kind === "panel" &&
+      artifact.panelStatus === "open" && !versions;
+    const view = toCard ? undefined : artifactView(sessionId, artifact, ago);
     if (view) {
       this.#htmlPanel = { ...view, artifact: artifact.key };
       this.requestUpdate();

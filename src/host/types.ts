@@ -1556,6 +1556,46 @@ export interface SessionDetails {
   checkedAt: string;
 }
 
+/** What an artifact is (`src/host/artifacts.ts`). */
+export type ArtifactKind = "page" | "image" | "model" | "panel";
+
+/** A message that named an artifact. */
+export interface ArtifactMention {
+  seq: number;
+  at: string;
+  /** The message's first line, plain, for "from …". */
+  excerpt: string;
+}
+
+/**
+ * Something a session's agent showed the user to look at: a page, image or
+ * model its messages named by path, or a panel. See `docs/artifacts.md`.
+ */
+export interface SessionArtifact {
+  /** `path:<absolute path>` or `panel:<id>`. */
+  key: string;
+  kind: ArtifactKind;
+  /** The file's name, or the panel's title. */
+  title: string;
+  /** For a page, image or model. */
+  path?: string;
+  /** For a panel. */
+  panelId?: string;
+  panelStatus?: "open" | "closed";
+  /** The panel is (or was) a repository's home. */
+  home?: boolean;
+  /** When it was last shown: named, or the panel written to or closed. */
+  at: string;
+  /** The messages that named it, oldest first; the newest few. */
+  mentions: ArtifactMention[];
+}
+
+/** A session's artifacts, the most lately shown first. */
+export interface SessionArtifacts {
+  sessionId: string;
+  artifacts: SessionArtifact[];
+}
+
 /**
  * A session at a glance, from its log and its family's: what it last pitched,
  * what it is doing, how its sub-agents stand and what waits on the user.
@@ -3815,6 +3855,16 @@ export interface HostApi {
    * landed elsewhere shows at once. Throttled; does nothing when off.
    */
   lookUpstream(): void;
+  /**
+   * What the session's agent showed the user to look at, derived from its
+   * log and its panels. Undefined for a session that does not exist.
+   */
+  artifacts(sessionId: string): SessionArtifacts | undefined;
+  /**
+   * The html a closed panel last showed, to view again read-only: helm's
+   * own page only, with no sends. Undefined unless it is closed.
+   */
+  closedPanelHtml(id: string): string | undefined;
   /**
    * What the details rail shows beyond the session's record. A recent answer
    * is reused unless `fresh`. Undefined for a session that does not exist.

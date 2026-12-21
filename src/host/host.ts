@@ -51,6 +51,7 @@ import {
   openPanelFile,
 } from "./panel-files.ts";
 import { htmlPathsInSource } from "./html-files.ts";
+import { artifactsFrom } from "./artifacts.ts";
 import {
   Bus,
   BUS_BURN,
@@ -530,6 +531,7 @@ import {
   type RouteCommand,
   type SaveDreamCommand,
   type SaveTemplateCommand,
+  type SessionArtifacts,
   type SessionDetails,
   type SessionFilter,
   type SessionOverview,
@@ -4418,6 +4420,29 @@ export class AgentHost implements HostApi {
     );
     this.#updateSession(sessionId, {}, false);
     return action;
+  }
+
+  /** Each session's artifacts, kept until its log moves. */
+  #artifacts = new Map<string, { seq: number; list: SessionArtifacts }>();
+
+  artifacts(sessionId: string): SessionArtifacts | undefined {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    const kept = this.#artifacts.get(sessionId);
+    if (kept?.seq === session.lastSeq) return kept.list;
+    const list: SessionArtifacts = {
+      sessionId,
+      artifacts: artifactsFrom(
+        this.#store.messagesWithPaths(sessionId),
+        this.#store.sessionPanels(sessionId),
+      ),
+    };
+    this.#artifacts.set(sessionId, { seq: session.lastSeq, list });
+    return list;
+  }
+
+  closedPanelHtml(id: string): string | undefined {
+    return this.#store.closedPanelHtml(id);
   }
 
   panelHtml(id: string): string | undefined {

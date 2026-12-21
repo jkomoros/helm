@@ -171,6 +171,12 @@ export interface HtmlPanelRequest {
   session: string;
   path: string;
   href: string;
+  /** The heading, when not the file's name (a closed panel's title). */
+  title?: string;
+  /** A page of helm's own kit, given helm's colours when it is ready. */
+  themed?: boolean;
+  /** The artifact it shows, when opened from the session's artifacts. */
+  artifact?: string;
 }
 
 // One listener for every Panel button, which, being in a string of HTML,

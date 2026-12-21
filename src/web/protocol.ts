@@ -76,6 +76,7 @@ import {
   type Receipt,
   type RedCiStatus,
   type RemoteCpuStatus,
+  type SessionArtifacts,
   type SessionDetails,
   type SessionOverview,
   type SessionRecord,
@@ -195,6 +196,8 @@ export type ServerMessage =
   | { type: "panel-tag"; panelId: string; page?: string; tag?: string }
   /** The answer to `details`. */
   | { type: "details"; details: SessionDetails }
+  /** The answer to `artifacts`. */
+  | { type: "artifacts"; artifacts: SessionArtifacts }
   /** The answer to `answers`. */
   | { type: "answers"; page: AnswerPage }
   /**
@@ -254,6 +257,8 @@ export type ClientMessage =
    * looked up again rather than reused.
    */
   | { type: "details"; sessionId: string; fresh?: boolean }
+  /** What a session's agent showed the user to look at. */
+  | { type: "artifacts"; sessionId: string }
   /** A page of a session's past answers, older than the turn end `before`. */
   | { type: "answers"; sessionId: string; before?: number }
   /**
@@ -863,6 +868,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "panel-check": { panelId: text(100), page: optional(text(2000)) },
   "overview": { sessionId: SESSION_ID },
   "details": { sessionId: SESSION_ID, fresh: flag },
+  "artifacts": { sessionId: SESSION_ID },
   "answers": { sessionId: SESSION_ID, before: optional(int()) },
   "landing": { sessionId: SESSION_ID, fresh: flag },
   "burn": {},

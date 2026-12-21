@@ -53,6 +53,7 @@ import {
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
 import { LOCAL_FILES, parseLocalFileHref } from "../host/html-files.ts";
+import { PANEL_PAST, parsePastPanelPath } from "../host/artifacts.ts";
 import type { PageAssets } from "./assets.ts";
 import { workingReport } from "./working.ts";
 import {
@@ -571,6 +572,11 @@ export function createHandler(options: WebServerOptions) {
         if (details) send(connection, { type: "details", details });
         return;
       }
+      case "artifacts": {
+        const artifacts = host.artifacts(message.sessionId);
+        if (artifacts) send(connection, { type: "artifacts", artifacts });
+        return;
+      }
       case "approve-update": {
         const refused = updates
           ? updates.approve(
@@ -948,6 +954,32 @@ export function createHandler(options: WebServerOptions) {
     });
   };
 
+  /**
+   * A closed panel's last page, viewed again from the session's artifacts:
+   * only by helm's own page, under a panel's policy, with no capability to
+   * read media or files, and nothing it offers can be sent.
+   */
+  const pastPanel = (request: Request, url: URL): Response => {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return new Response("Panels load only in helm's page", { status: 403 });
+    }
+    const id = parsePastPanelPath(url.pathname);
+    const html = id === undefined ? undefined : host.closedPanelHtml(id);
+    if (html === undefined) return new Response("Not found", { status: 404 });
+    const map = importMap(assets.files.vendor);
+    return new Response(panelPage(html, undefined, map), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": panelCsp("", {
+          vendorSources: map ? vendorSources(request.headers) : "",
+        }),
+      },
+    });
+  };
+
   const panelMediaKey = mediaKey(options.localKey);
   const now = options.now ?? Date.now;
 
@@ -1280,6 +1312,7 @@ export function createHandler(options: WebServerOptions) {
       }
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
+    if (url.pathname.startsWith(PANEL_PAST)) return pastPanel(request, url);
     if (url.pathname.startsWith(PANEL_MEDIA)) return panelMedia(request, url);
     if (url.pathname.startsWith(PANEL_FILES)) return panelFile(request, url);
     if (url.pathname.startsWith(MODEL_VIEW)) return modelView(request, url);

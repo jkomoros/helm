@@ -36,6 +36,18 @@ const PATHS = {
   external: svg`${unsafeSVG(RAW.external)}`,
   "side-panel": svg`${unsafeSVG(RAW["side-panel"])}`,
   cube: svg`${unsafeSVG(RAW.cube)}`,
+  // A picture: a frame with a hill and the sun, for an image.
+  image: svg`
+    <rect x="2" y="3" width="12" height="10" rx="1.5" />
+    <path d="M2.5 11.5l3.5-3.5 3 3 1.5-1.5 3 3" />
+    <circle cx="10.5" cy="6" r="1" />
+  `,
+  // A page with its corner turned, for a web page.
+  page: svg`
+    <path
+      d="M4 1.8h5.2L12.5 5v8.2a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1Z" />
+    <path d="M9 1.8V5.3h3.5" />
+  `,
   x: svg`
     <path d="M4 4l8 8M12 4l-8 8" />
   `,

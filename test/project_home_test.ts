@@ -348,3 +348,59 @@ Deno.test("a home its session parked on is answered by a send, and stays", async
   assertEquals(r.host.listSessions()[0].wait, undefined);
   await r.host.stop();
 });
+
+Deno.test("a home the user closed by mistake comes back as it was, and its agent is told", async () => {
+  const r = await rig();
+  const id = await r.start();
+  // Nothing was ever closed: nothing to bring back.
+  const none = await r.execute({ kind: "home-reopen", repo: cwd });
+  assertEquals(none.status, "failed");
+  const home = await open(r, id);
+  await r.driver.tool(id, "update_panel", {
+    panel: home.panel,
+    data: '{"n":2}',
+  });
+  // While it is open, there is nothing to reopen.
+  const already = await r.execute({ kind: "home-reopen", repo: cwd });
+  assertEquals(already.status, "failed");
+  assertStringIncludes(JSON.stringify(already), "has a home already");
+  const closed = await r.execute({
+    kind: "panel-close",
+    sessionId: id,
+    panelId: home.panel,
+  });
+  assertEquals(closed.status, "succeeded", JSON.stringify(closed));
+  assertEquals(r.host.homes(), []);
+  // An agent may not bring it back on the user's behalf.
+  const byAgent = await r.execute({
+    kind: "home-reopen",
+    repo: cwd,
+    issuedBy: `session:${id}`,
+  });
+  assertEquals(byAgent.status, "failed");
+  const back = await r.execute({ kind: "home-reopen", repo: cwd });
+  assertEquals(back.status, "succeeded", JSON.stringify(back));
+  assertEquals(r.host.homes().map((each) => each.panelId), [home.panel]);
+  const panel = r.host.openPanels().find((each) => each.id === home.panel)!;
+  assertEquals(panel.data, '{"n":2}');
+  assertEquals(panel.home, { repo: cwd });
+  assertEquals(
+    r.host.eventsAfter(id, 0).filter((e) => e.kind === "helm.panel.reopened")
+      .length,
+    1,
+  );
+  await settle();
+  assertStringIncludes(given(r, id).at(-1)!.text, "brought back your panel");
+  // It is the agent's again: its writes land.
+  const pushed = await r.driver.tool(id, "update_panel", {
+    panel: home.panel,
+    data: "3",
+  });
+  assertEquals(pushed.isError, false, pushed.text);
+  // An archived session's home is put away, not closed: unarchiving is the way.
+  await r.execute({ kind: "archive", sessionId: id, archived: true });
+  const away = await r.execute({ kind: "home-reopen", repo: cwd });
+  assertEquals(away.status, "failed");
+  assertStringIncludes(JSON.stringify(away), "Unarchive");
+  await r.host.stop();
+});

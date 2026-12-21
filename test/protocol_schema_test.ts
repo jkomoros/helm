@@ -177,6 +177,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   },
   "panel-send": { sessionId: "s", panelId: "p", data: "{}" },
   "panel-close": { sessionId: "s", panelId: "p" },
+  "home-reopen": { repo: "/r" },
   "answer-overage": { sessionId: "s", decision: "deny" },
   "dismiss-archive-request": { sessionId: "s" },
   "handoff": { sessionId: "s" },

@@ -389,6 +389,13 @@ no record above sessions, and helm does not know what the page is about.
   goes with the session (the page's notice and the log's line say so) and comes
   back if the session is unarchived. No successor adopts it: the next lead opens
   its own, which takes its place.
+- **Closed only on purpose.** A home's card has no Close in its head, beside
+  Full screen, where a thumb on a phone finds it by mistake: a quiet "Close this
+  home…" sits at the card's foot, and asks first. A home closed anyway is kept,
+  like any closed panel, so the page that says the repository has none offers
+  "Bring back the last home" (`home-reopen`, the user's only): the home closed
+  last opens again as it was, kept by its session, which is told. A home whose
+  session is archived is put away, not closed: unarchiving brings it back.
 - **As a question.** A lead may park on its home (`panel-sent`, step 5): the
   send answers it and ends the wait as any does, but the home is not closed by
   it. While it waits, the session's Needs you card draws the panel (step 7), as

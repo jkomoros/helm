@@ -113,6 +113,8 @@ export function homePage(
   card: (panel: OpenPanel) => TemplateResult,
   owner: (id: string) => HomeOwner | undefined,
   now: number,
+  /** Brings back the home closed last (`home-reopen`), and whether it is on its way. */
+  reopen?: { busy: boolean; run(): void },
 ): TemplateResult {
   if (!home) {
     return html`
@@ -121,10 +123,22 @@ export function homePage(
           <a class="back" href="#">Sessions</a>
           <h1>${repoName(repo)}</h1>
         </header>
-        <p class="muted home-none">
-          This repository has no home now: the session that kept it closed it,
-          or was archived.
-        </p>
+        <div class="home-none">
+          <p class="muted">
+            This repository has no home now: the session that kept it closed
+            it, or was archived.
+          </p>
+          ${reopen
+            ? html`
+              <button
+                class="plain home-reopen"
+                title="Opens the home closed last as it was, and tells the session that kept it"
+                ?disabled="${reopen.busy}"
+                @click="${() => reopen.run()}"
+              >Bring back the last home</button>
+            `
+            : nothing}
+        </div>
       </main>
     `;
   }

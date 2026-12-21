@@ -2493,6 +2493,27 @@ export class Store {
     return row && panelFromRow(row);
   }
 
+  /** The repository's home closed last, if any was ever closed. */
+  lastClosedHome(repo: string): OpenPanel | undefined {
+    const row = this.#get(
+      `SELECT * FROM panels WHERE status = 'closed'
+         AND json_extract(home, '$.repo') = ?
+       ORDER BY closed_at DESC, created_at DESC LIMIT 1`,
+      repo,
+    );
+    return row && panelFromRow(row);
+  }
+
+  /** Opens a closed panel again, as it was; undefined if it was not closed. */
+  reopenPanel(id: string): OpenPanel | undefined {
+    const row = this.#get(
+      `UPDATE panels SET status = 'open', closed_at = NULL
+       WHERE id = ? AND status = 'closed' RETURNING *`,
+      id,
+    );
+    return row && panelFromRow(row);
+  }
+
   // Limits
 
   writeLimit(limit: Omit<ProfileLimit, "updatedAt">): void {

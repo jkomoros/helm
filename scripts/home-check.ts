@@ -209,7 +209,7 @@ const homeHash = `#/home/${encodeURIComponent(repo)}`;
 for (
   const [name, width, height, mobile] of [
     ["desktop", 1280, 860, false],
-    ["phone", 390, 844, true],
+    ["phone", 382, 678, true],
   ] as const
 ) {
   await call("Emulation.setDeviceMetricsOverride", {
@@ -301,6 +301,53 @@ for (
     );
   }
   await shot(`${name}-home`);
+  // Closed only on purpose: no Close beside Full screen, a quiet one at the
+  // foot, which asks first; a no keeps the home.
+  expect(
+    `${name}: the home's head has Full screen and no Close`,
+    await shown(".pane.home .held-head .panel-fullscreen-toggle") &&
+      !(await evaluate(
+        `!!document.querySelector(".pane.home .held-head .open-panel-close")`,
+      )),
+  );
+  await evaluate(
+    `document.querySelector(".pane.home .home-close").scrollIntoView()`,
+  );
+  await shot(`${name}-foot`);
+  await evaluate(`(() => {
+    window.__asked = [];
+    window.confirm = (q) => (window.__asked.push(q), false);
+    document.querySelector(".pane.home .home-close").click();
+  })()`);
+  await sleep(500);
+  expect(
+    `${name}: Close this home asks first, naming the repository; a no keeps it`,
+    /Close the home of app\?/.test(
+      String(await evaluate(`window.__asked[0]`)),
+    ) && host.homes().length === 1,
+    await evaluate(`window.__asked`),
+  );
+  // A yes closes it; the page then offers to bring it back, as it was.
+  await evaluate(`(() => {
+    window.confirm = () => true;
+    document.querySelector(".pane.home .home-close").click();
+  })()`);
+  await sleep(800);
+  expect(
+    `${name}: a yes closes it, and the page offers to bring it back`,
+    host.homes().length === 0 && await shown(".pane.home .home-reopen"),
+  );
+  await shot(`${name}-closed`);
+  await evaluate(`document.querySelector(".pane.home .home-reopen").click()`);
+  await sleep(1000);
+  expect(
+    `${name}: Bring back the last home opens the same panel again`,
+    host.homes()[0]?.panelId === panel &&
+      await shown("main.pane.home iframe[data-panel]"),
+    host.homes(),
+  );
+  driver.emit(lead, claudeEvents.assistant("Back."));
+  driver.emit(lead, claudeEvents.result());
   // A send from it, in words, reaches the session that keeps it.
   const before = driver.calls.length;
   await evaluate(`(() => {

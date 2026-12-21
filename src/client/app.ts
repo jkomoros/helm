@@ -8006,12 +8006,23 @@ export class HelmApp extends LitElement {
       pressSend: (id) => {
         this.#sendPressed = { id, at: Date.now() };
       },
-      closePanel: (panel) =>
-        this.#command({
+      closePanel: (panel) => {
+        // A home is the repository's page, not a passing panel: asked first,
+        // so a stray tap on a phone does not take it away.
+        if (
+          panel.home &&
+          !confirm(
+            `Close the home of ${repoName(panel.home.repo)}? Its agent is ` +
+              "told, and can open a new one; the home's page offers to " +
+              "bring this one back while there is none.",
+          )
+        ) return;
+        void this.#command({
           kind: "panel-close",
           sessionId: panel.sessionId,
           panelId: panel.id,
-        }, panel.id),
+        }, panel.id);
+      },
     };
   }
 
@@ -8104,6 +8115,14 @@ export class HelmApp extends LitElement {
         openPanelCardView(this.#decisionsCtx(), panel, undefined, true),
       (id) => this.#sessions.get(id),
       Date.now(),
+      {
+        busy: this.#busy.has(`home-reopen:${repo}`),
+        run: () =>
+          void this.#command(
+            { kind: "home-reopen", repo },
+            `home-reopen:${repo}`,
+          ),
+      },
     );
   }
 

@@ -3757,13 +3757,27 @@ details.bus[open] .bus-who {
 }
 
 .pane.home .home-replaced,
-.pane.home .home-none {
+.pane.home .home-none p {
   margin: 0 0 8px;
   font-size: 13px;
 }
 
 .pane.home .home-none {
   padding: 16px;
+}
+
+/* A home is closed only on purpose: at its card's foot, quiet, apart. */
+.open-panel .home-close {
+  display: block;
+  margin: 14px 0 0 auto;
+  color: var(--muted);
+}
+
+/* An open panel's Close, apart from Full screen for a finger. */
+@media (pointer: coarse) {
+  .open-panel .open-panel-close {
+    margin-left: 12px;
+  }
 }
 
 .pane.home .held.open-panel:not(.panel-fullscreen) .panel-frame {

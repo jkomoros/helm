@@ -463,6 +463,7 @@ import {
   type HeldAct,
   type HeldReason,
   HELM_ISSUER,
+  type HomeReopenCommand,
   type HostApi,
   type HostDescription,
   type HostNotification,
@@ -5649,6 +5650,7 @@ export class AgentHost implements HostApi {
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
+        command.kind === "home-reopen" ||
         command.kind === "start-team" || command.kind === "team" ||
         command.kind === "spare-offer" ||
         command.kind === "set-quiet" || command.kind === "route" ||
@@ -5827,6 +5829,10 @@ export class AgentHost implements HostApi {
         this.#spare.setAuto(command.on, command.issuedBy);
         return await Promise.resolve({ on: command.on });
       })();
+    } else if (command.kind === "home-reopen") {
+      // Named by its repository: the page knows no closed panel's session.
+      outcome = (async () =>
+        await Promise.resolve(this.#homeReopen(command)))();
     } else if (command.kind === "route") {
       // Belongs to no session: it only answers, and the user sends.
       outcome = this.#route(command);
@@ -6397,6 +6403,7 @@ export class AgentHost implements HostApi {
       | TeamCommand
       | SetPinCommand
       | SetDeadlineCommand
+      | HomeReopenCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
@@ -7759,6 +7766,70 @@ export class AgentHost implements HostApi {
       throw new CommandError("no-panel", (error as Error).message);
     }
     return {};
+  }
+
+  /**
+   * Brings back the home of a repository that has none, for the user: the
+   * home closed last, as it was, kept by its session again. The session is
+   * told, as it was told of the close, so it keeps it current again.
+   */
+  #homeReopen(command: HomeReopenCommand): Record<string, unknown> {
+    if (
+      promptOrigin(command.issuedBy).kind !== "human" ||
+      command.issuedBy.startsWith("session:")
+    ) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user brings back a closed home.",
+      );
+    }
+    const name = basename(command.repo);
+    const open = this.#store.homePanel(command.repo);
+    if (open) {
+      const owner = this.#store.session(open.sessionId);
+      throw new CommandError(
+        "home-open",
+        owner?.archived
+          ? `The home of ${name} went with its session, “${owner.title}”, ` +
+            "when it was archived. Unarchive that session to bring it back."
+          : `${name} has a home already.`,
+      );
+    }
+    const closed = this.#store.lastClosedHome(command.repo);
+    const owner = closed && this.#store.session(closed.sessionId);
+    if (!closed || !owner) {
+      throw new CommandError(
+        "no-home",
+        `${name} has no closed home to bring back.`,
+      );
+    }
+    if (owner.archived) {
+      throw new CommandError(
+        "home-archived",
+        `The last home of ${name} was kept by “${owner.title}”, which is ` +
+          "archived. Unarchive it, or ask a session of yours to open a new home.",
+      );
+    }
+    const panel = this.#store.reopenPanel(closed.id)!;
+    this.#append(
+      owner.id,
+      helmEvent(
+        "helm.panel.reopened",
+        "system",
+        `Reopened panel "${panel.title}" as the home of ${name}`,
+        { panelId: panel.id, by: "user" },
+      ),
+    );
+    this.#panelsChanged(owner.id);
+    this.#enqueue(owner.id, () =>
+      this.#prompt(
+        owner.id,
+        `[helm panel] The user brought back your panel "${panel.title}" ` +
+          `(${panel.id}) as the home of ${name}: it is open again, as it ` +
+          "was when it closed. Keep it current with update_panel.",
+        command.issuedBy,
+      )).catch(() => {});
+    return { panelId: panel.id, sessionId: owner.id };
   }
 
   /**

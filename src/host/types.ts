@@ -2739,6 +2739,15 @@ export interface PanelCloseCommand extends CommandBase {
   panelId: string;
 }
 
+/**
+ * The human brings back the home of a repository that has none: the one
+ * closed last, as it was, so a home closed by mistake is not lost.
+ */
+export interface HomeReopenCommand extends CommandBase {
+  kind: "home-reopen";
+  repo: string;
+}
+
 export interface AnswerHeldActCommand extends CommandBase {
   kind: "answer-held-act";
   sessionId: string;
@@ -3359,6 +3368,7 @@ export type Command =
   | AnswerHeldActCommand
   | PanelSendCommand
   | PanelCloseCommand
+  | HomeReopenCommand
   | AnswerOverageCommand
   | DismissArchiveRequestCommand
   | HandoffCommand

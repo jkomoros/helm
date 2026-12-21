@@ -85,6 +85,9 @@ export function openPanelCard(
   context: OpenPanelContext,
 ): TemplateResult {
   const question = context.question;
+  // A repository's home is closed only on purpose: no Close in its head,
+  // beside Full screen, but a quieter one at its foot, which asks first.
+  const home = context.home || panel.home !== undefined;
   // What the page offers, and what helm's one Send would send.
   const offer = panelOffer(
     panel.id,
@@ -160,16 +163,18 @@ export function openPanelCard(
         : html`
           <div class="held-head">
             <strong>${panel.title}</strong>
-            <span class="badge">${context.home ? "home" : "open panel"}</span>
+            <span class="badge">${home ? "home" : "open panel"}</span>
             ${fullScreenButton(panel.id, context.expanded, context.toggle)}
-            <button
-              class="plain open-panel-close"
-              ?disabled="${context.busy}"
-              @click="${() => context.close()}"
-            >Close</button>
+            ${home ? nothing : html`
+              <button
+                class="plain open-panel-close"
+                ?disabled="${context.busy}"
+                @click="${() => context.close()}"
+              >Close</button>
+            `}
           </div>
           <div class="held-hint">
-            ${context.home
+            ${home
               ? "Made by the agent and kept as this project's home."
               : "Made by the agent and left open, so you can steer it while it works."}
             What it would send is shown below the page; each send goes to the
@@ -283,6 +288,15 @@ export function openPanelCard(
             ?disabled="${context.busy}"
             @click="${() => context.close()}"
           >Close without answering</button>
+        `
+        : home
+        ? html`
+          <button
+            class="plain small home-close"
+            title="Take this home off the repository: its agent is told"
+            ?disabled="${context.busy}"
+            @click="${() => context.close()}"
+          >Close this home…</button>
         `
         : nothing}
     </section>

@@ -739,6 +739,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     page: optional(text(2000)),
   },
   "panel-close": { sessionId: SESSION_ID, panelId: text(100) },
+  "home-reopen": { repo: text(2000) },
   "claim-add": {
     text: text(MAX_CLAIM),
     scope: optional(text(2000)),

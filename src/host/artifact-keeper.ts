@@ -235,6 +235,13 @@ export class ArtifactKeeper {
       const places = this.#options.places(sessionId);
       if (!places) return;
       for (const { path } of found) {
+        // Unchanged since its newest version was kept: not read again.
+        const artifact = this.#artifactOfPath(sessionId, path);
+        const newest = this.#options.store.latestArtifactVersion(
+          sessionId,
+          artifact,
+        );
+        if (newest && this.#unchanged(sessionId, path, newest.sha256)) continue;
         const file = await readArtifactFile(
           path,
           places.cwd,
@@ -242,12 +249,7 @@ export class ArtifactKeeper {
           places.tmp,
         ).catch(() => undefined);
         if (!file) continue;
-        const artifact = this.#artifactOfPath(sessionId, file.path);
-        const newest = this.#options.store.latestArtifactVersion(
-          sessionId,
-          artifact,
-        );
-        await this.#keep(sessionId, {
+        const kept = await this.#keep(sessionId, {
           artifact,
           kind: file.kind,
           path: file.path,
@@ -257,8 +259,37 @@ export class ArtifactKeeper {
           type: file.type,
           data: file.data,
         });
+        this.#remember(sessionId, path, kept?.sha256 ?? newest?.sha256);
       }
     });
+  }
+
+  /** The file's size and time are as when it last held `sha`. */
+  #unchanged(sessionId: string, path: string, sha: string): boolean {
+    const seen = this.#seen.get(`${sessionId}\0${path}`);
+    if (!seen || seen.sha !== sha) return false;
+    try {
+      const info = Deno.statSync(path);
+      return info.size === seen.size &&
+        (info.mtime?.getTime() ?? 0) === seen.mtime;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Remembers the file's size and time as holding `sha`. */
+  #remember(sessionId: string, path: string, sha: string | undefined): void {
+    if (!sha) return;
+    try {
+      const info = Deno.statSync(path);
+      this.#seen.set(`${sessionId}\0${path}`, {
+        size: info.size,
+        mtime: info.mtime?.getTime() ?? 0,
+        sha,
+      });
+    } catch {
+      // Gone since: nothing to remember.
+    }
   }
 
   /** Keeps a panel's page as it is opened or replaced, if it changed. */
@@ -299,19 +330,7 @@ export class ArtifactKeeper {
     const artifact = this.#artifactOfPath(sessionId, path);
     const newest = store.latestArtifactVersion(sessionId, artifact);
     if (!newest) return Promise.resolve();
-    let info: Deno.FileInfo;
-    try {
-      info = Deno.statSync(path);
-    } catch {
-      return Promise.resolve();
-    }
-    const mtime = info.mtime?.getTime() ?? 0;
-    const key = `${sessionId}\0${path}`;
-    const seen = this.#seen.get(key);
-    if (
-      seen && seen.size === info.size && seen.mtime === mtime &&
-      seen.sha === newest.sha256
-    ) {
+    if (this.#unchanged(sessionId, path, newest.sha256)) {
       return Promise.resolve();
     }
     return this.#serial(sessionId, async () => {
@@ -334,11 +353,7 @@ export class ArtifactKeeper {
         type: file.type,
         data: file.data,
       });
-      this.#seen.set(key, {
-        size: info.size,
-        mtime,
-        sha: kept?.sha256 ?? newest.sha256,
-      });
+      this.#remember(sessionId, path, kept?.sha256 ?? newest.sha256);
     });
   }
 }

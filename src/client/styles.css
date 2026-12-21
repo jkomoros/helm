@@ -4801,6 +4801,17 @@ details.bus[open] .bus-who {
   text-align: left;
 }
 
+.artifact-versions {
+  flex: none;
+  color: var(--muted);
+  font-size: inherit;
+}
+
+.artifact-versions:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .artifact-from:hover {
   color: var(--text);
   text-decoration: underline;
@@ -5034,6 +5045,14 @@ details.bus[open] .bus-who {
   white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
+}
+
+/* An artifact's versions, in the viewer's header (artifacts-view.ts). */
+.html-panel select.artifact-version {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  font-size: 12px;
 }
 
 .html-panel iframe {

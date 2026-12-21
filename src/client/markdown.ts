@@ -177,6 +177,10 @@ export interface HtmlPanelRequest {
   themed?: boolean;
   /** The artifact it shows, when opened from the session's artifacts. */
   artifact?: string;
+  /** What it can switch to, newest first (`artifacts-view.ts`). */
+  versions?: { id: number | null; label: string; href: string }[];
+  /** The one of `versions` shown. */
+  version?: number | null;
 }
 
 // One listener for every Panel button, which, being in a string of HTML,

@@ -216,32 +216,4 @@ export async function readArtifactFile(
   return { path, kind, type: artifactType(kind, path), data };
 }
 
-/**
- * The segment that names a kept version inside a viewer's address:
- * `/dir/@helm-v12/page.html` is version 12 of `/dir/page.html`, and the
- * files the page loads beside it (`/dir/@helm-v12/style.css`) are read from
- * `/dir/` as they are now.
- */
-const VERSION_SEGMENT = /^@helm-v(\d+)$/;
-
-/** The address of a kept version of the file at `path`. */
-export function versionPath(path: string, id: number): string {
-  const at = path.lastIndexOf("/");
-  return `${path.slice(0, at)}/@helm-v${id}${path.slice(at)}`;
-}
-
-/**
- * The version a viewer's path names, and the file on disk it stands for;
- * undefined if it names none. Only one such segment counts.
- */
-export function parseVersionPath(
-  path: string,
-): { id: number; path: string } | undefined {
-  const parts = path.split("/");
-  const at = parts.findIndex((part) => VERSION_SEGMENT.test(part));
-  if (at < 1) return undefined;
-  const id = Number(VERSION_SEGMENT.exec(parts[at])![1]);
-  const rest = [...parts.slice(0, at), ...parts.slice(at + 1)];
-  if (rest.some((part) => VERSION_SEGMENT.test(part))) return undefined;
-  return { id, path: rest.join("/") || "/" };
-}
+export { parseVersionPath, versionPath } from "./artifacts.ts";

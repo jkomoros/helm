@@ -833,6 +833,13 @@ a report), name its absolute \`.html\` path in your message: the user can
 open it in a tab or beside you, sandboxed, with the files next to it. Under
 /tmp, give it a directory of its own (\`/tmp/demo/index.html\`).
 
+What you show the user to look at (a page, an image, a 3D model, a panel)
+is listed in the session's Artifacts. When it is a result, call
+publish_artifact with it: without \`of\` it is a new artifact, with \`of\` a
+new version of one you published, so the user sees its versions together,
+each with your \`note\` on what changed. helm keeps the bytes as they are
+then, so overwriting the file later loses nothing.
+
 ## One place for each status and question
 
 The Overview already shows the user each child's status and report, so do

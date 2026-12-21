@@ -162,7 +162,10 @@ export function statusLine(
   overview: SessionOverview,
   /** The session's status detail, which says what a listening one awaits. */
   detail: string | null = null,
-  /** The session's own pull requests, from the landing already fetched. */
+  /**
+   * The pull requests the landing already fetched knows, the session's own
+   * first (`landingPulls`): a watch may be on a child's, or another repo's.
+   */
   pulls: PullSummary[] = [],
   /** helm holds its next turn: said in place of its state. */
   held?: HeldReason,
@@ -217,8 +220,11 @@ export function backgroundWait(detail: string | null): string[] | null {
   const more = many > 1
     ? [`and ${many - 1} more background task${many > 2 ? "s" : ""}`]
     : [];
-  const checks = /\bgh pr checks\s+(?:\S*\/pull\/)?#?(\d+)/.exec(command);
-  if (checks) return ["Waiting on CI", `PR #${checks[1]}`, ...more];
+  const watch = /\b(?:gh pr checks|prwatch)\s+(\S+)/.exec(command);
+  if (watch) {
+    const pull = pullRef(watch[1]);
+    return pull ? ["Waiting on CI", pull, ...more] : ["Waiting on CI", ...more];
+  }
   if (/\bgh run watch\b/.test(command)) return ["Waiting on CI", ...more];
   if (many > 1) return [`Waiting on ${many} background tasks`];
   // The step that matters, not the `cd` before it.
@@ -227,21 +233,40 @@ export function backgroundWait(detail: string | null): string[] | null {
 }
 
 /**
+ * A pull request as a watch command names it, in the status line's words:
+ * "owner/repo#N" when the command says the repository (a PR's URL, or
+ * prwatch's `owner/repo#N`), else "PR #N". Null when it names a branch, or
+ * nothing a pull request can be told from.
+ */
+function pullRef(target: string): string | null {
+  const url = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(target);
+  if (url) return `${url[1]}#${url[2]}`;
+  const qualified = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(target);
+  if (qualified) return `${qualified[1]}#${qualified[2]}`;
+  const number = /^#?(\d+)$/.exec(target);
+  return number ? `PR #${number[1]}` : null;
+}
+
+/**
  * The background wait's words, told what the landing knows of the pull
  * request it watches: a watch command that went stale (or a slow one) must
  * not hide a red CI. Failing or passing checks, or a merge, replace
  * "Waiting on CI"; pending checks, or a pull request the landing lacks,
- * leave the words as they were.
+ * leave the words as they were. A watch that names the repository
+ * ("acme/app#12") is matched in that repository; "PR #12" in whichever
+ * comes first of `pulls`.
  */
 export function withChecks(
   waits: string[] | null,
   pulls: PullSummary[],
 ): string[] | null {
   if (!waits || waits[0] !== "Waiting on CI") return waits;
-  const number = /^PR #(\d+)$/.exec(waits[1] ?? "")?.[1];
-  const pull = number
-    ? pulls.find((each) => each.number === Number(number))
-    : undefined;
+  const ref = /^(?:PR #|([\w.-]+\/[\w.-]+)#)(\d+)$/.exec(waits[1] ?? "");
+  if (!ref) return waits;
+  const [, repo, number] = ref;
+  const pull = pulls.find((each) =>
+    each.number === Number(number) && (!repo || each.repo === repo)
+  );
   if (!pull) return waits;
   const said = pull.state === "merged"
     ? "merged"
@@ -251,7 +276,7 @@ export function withChecks(
     ? "checks passing"
     : null;
   if (!said) return waits;
-  return ["Listening", `PR #${pull.number} ${said}`, ...waits.slice(2)];
+  return ["Listening", `${waits[1]} ${said}`, ...waits.slice(2)];
 }
 
 /**
@@ -272,6 +297,20 @@ export function waitingOnTitle(
     for (const each of wait.conditions ?? []) lines.push(`· ${each.text}`);
   }
   return lines.length > 0 ? lines.join("\n") : null;
+}
+
+/**
+ * Every pull request the landing knows, the session's own first: what its
+ * background watch may name, whichever session of the family opened it.
+ */
+export function landingPulls(
+  landing: FamilyLanding | null,
+  sessionId: string,
+): PullSummary[] {
+  if (!landing) return [];
+  const own = landing.members.filter((each) => each.sessionId === sessionId);
+  const rest = landing.members.filter((each) => each.sessionId !== sessionId);
+  return [...own, ...rest].flatMap((each) => each.pulls);
 }
 
 /**

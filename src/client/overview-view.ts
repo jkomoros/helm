@@ -48,6 +48,7 @@ import {
   findQuote,
   foldedMembers,
   landingLabel,
+  landingPulls,
   landingSummary,
   lastSaid,
   latestReply,
@@ -2452,9 +2453,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
   const line = statusLine(
     overview,
     context.session.statusDetail,
-    context.landing?.members.find((each) =>
-      each.sessionId === context.session.id
-    )?.pulls ?? [],
+    landingPulls(context.landing, context.session.id),
     context.session.held,
   );
   // A question session is a conversation: its latest answer, whatever its

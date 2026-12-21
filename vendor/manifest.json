@@ -9,7 +9,17 @@
     "three@0.187.0/build/three.core.js": "613e370f76638fdef83926642bf256dc9615684922de1ce1f63a8583e5d78578",
     "three@0.187.0/build/three.module.js": "104f56145899722094556490d787aae0617cc2fc3382f31df02d724ea1aee341",
     "three@0.187.0/examples/jsm/controls/OrbitControls.js": "e7fca2fe9e7670a828af9b28084669a5909445b7f36f1f26cee9bf8f2961c32c",
+    "three@0.187.0/examples/jsm/libs/fflate.module.js": "4ab9828cf361a8009b71094ea251e076168de20f72eaa1e745da8aba88c725ac",
+    "three@0.187.0/examples/jsm/loaders/3MFLoader.js": "154d7cb43f9fd3f936350209c99e591f4dbe2f61f014862043f9e151b047e1c6",
+    "three@0.187.0/examples/jsm/loaders/GLTFLoader.js": "532ac726e120039acbcd6cf54328c57acbf7b438176afaa6951257126d11bff1",
+    "three@0.187.0/examples/jsm/loaders/MTLLoader.js": "19ea5563d215d4b2bb4ac2f8d84a6f2cb208d0ef560c7c4946e09ac6c29a919e",
+    "three@0.187.0/examples/jsm/loaders/OBJLoader.js": "355484026ac163fdeceececaa943b0473a2e169444015cd2209cc7d27b5b894d",
+    "three@0.187.0/examples/jsm/loaders/PCDLoader.js": "5931640bfcba801effbf6d6c5e73fdb318488d310dff14bf46aea016e867bf79",
+    "three@0.187.0/examples/jsm/loaders/PLYLoader.js": "751ff866f793ba1fc9181425748d88b7f9234c6e9983386fdaf2e664221340f2",
     "three@0.187.0/examples/jsm/loaders/STLLoader.js": "a07441b8cd812faf8049741fe5e95373b19547e4038694753dfec26fe230a7eb",
-    "helm-model@1/model.js": "helm"
+    "three@0.187.0/examples/jsm/utils/BufferGeometryUtils.js": "7bda2a8ba836b2bcf67cb938d4b9e1bb5d1b1bc616817103ed858c0b58296ce7",
+    "three@0.187.0/examples/jsm/utils/SkeletonUtils.js": "b1632a703206c3d830de9fcbe515696770d04b71a15ee6b50afa6d2c3298c86f",
+    "helm-model@1/model.js": "helm",
+    "helm-model@1/formats.js": "helm"
   }
 }

@@ -35,8 +35,9 @@ const startsWith = (head: Uint8Array, text: string) =>
   [...text].every((char, index) => head[index] === char.charCodeAt(0));
 
 /**
- * The model formats a viewer reads. Text formats and STL (binary or text,
- * with no reliable mark) go by name; GLB and 3MF must carry their mark.
+ * The model formats a viewer reads, and the textures beside them. Text
+ * formats and STL (binary or text, with no reliable mark) go by name; GLB,
+ * PLY, 3MF and images must carry their mark.
  */
 const KINDS: Record<string, FileKind> = {
   stl: { type: "model/stl" },
@@ -49,6 +50,14 @@ const KINDS: Record<string, FileKind> = {
   "3mf": { type: "model/3mf", mark: (h) => startsWith(h, "PK\x03\x04") },
   gcode: { type: "text/plain; charset=utf-8" },
   pcd: { type: "application/octet-stream" },
+  // The textures a glTF or an OBJ's materials name beside them.
+  png: { type: "image/png", mark: (h) => startsWith(h, "\x89PNG") },
+  jpg: { type: "image/jpeg", mark: (h) => startsWith(h, "\xff\xd8\xff") },
+  jpeg: { type: "image/jpeg", mark: (h) => startsWith(h, "\xff\xd8\xff") },
+  webp: {
+    type: "image/webp",
+    mark: (h) => startsWith(h, "RIFF") && startsWith(h.subarray(8), "WEBP"),
+  },
 };
 
 /** The kind a file's name says it is, if a page may read that kind. */
@@ -169,7 +178,7 @@ export async function openPanelFile(
     const info = await file.stat();
     if (!info.isFile) throw new Error("not a file");
     if (kind.mark) {
-      const head = new Uint8Array(8);
+      const head = new Uint8Array(12);
       let filled = 0;
       while (filled < head.length) {
         const read = await file.read(head.subarray(filled));

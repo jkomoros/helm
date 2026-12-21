@@ -40,7 +40,7 @@ const SCRIPT = String.raw`
       ? { id: raw, label: raw }
       : { id: String(raw.id ?? raw.label), label: String(raw.label ?? raw.id),
         description: raw.description, preview: raw.preview,
-        media: raw.media };
+        media: raw.media, model: raw.model, up: raw.up };
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -238,10 +238,17 @@ const SCRIPT = String.raw`
         }
         card.onclick = () => this.toggle(each.id);
         this.cards.set(each.id, card);
-        if (each.media) {
+        if (each.media || each.model) {
           // Above the card, not in it: its controls are its own.
           const option = el("div", "hk-option");
-          option.append(player(String(each.media)), card);
+          if (each.model) {
+            // A model of its own, unnamed: its view is not part of the answer.
+            const model = document.createElement("helm-model");
+            model.setAttribute("src", String(each.model));
+            const up = each.up ?? this.getAttribute("up");
+            if (up) model.setAttribute("up", String(up));
+            option.append(model, card);
+          } else option.append(player(String(each.media)), card);
           grid.append(option);
         } else grid.append(card);
       }
@@ -365,7 +372,7 @@ const SCRIPT = String.raw`
    */
   class Model extends Part {
     static get observedAttributes() {
-      return ["src", "up", "color"];
+      return ["src", "kind", "up", "color", "layers"];
     }
     setup() {
       this.classList.add("hk-model");
@@ -511,14 +518,20 @@ const SCRIPT = String.raw`
 const STYLE = `
 helm-rank, helm-choices, helm-checklist, helm-media, helm-model, helm-send {
   display: block; margin: 6px 0; }
-.hk-model { position: relative; border: 1px solid var(--line);
-  border-radius: 8px; overflow: hidden; color: var(--muted); font-size: 12.5px; }
-.hk-model-canvas { display: block; width: 100%; aspect-ratio: 4 / 3;
-  max-height: 70vh; }
+.hk-model { border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; color: var(--muted); font-size: 12.5px; }
+.hk-model-stage { position: relative; min-height: 120px;
+  background: center / 100% 100% no-repeat; }
+.hk-model-canvas { display: block; width: 100%; height: 100%; }
 .hk-model-live { border-color: var(--accent); }
 .hk-model-note { position: absolute; left: 8px; bottom: 6px;
   pointer-events: none; }
 .hk-model-done { position: absolute; right: 6px; top: 6px; }
+.hk-model-layers { display: flex; gap: 8px; align-items: center;
+  padding: 4px 8px 6px; border-top: 1px solid var(--line); }
+.hk-model-layers[hidden] { display: none; }
+.hk-model-layers input { flex: 1; min-width: 0; }
+.hk-model-layers span { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .hk-media { display: block; width: 100%; max-height: 70vh; border-radius: 6px; }
 video.hk-media { background: #000; }
 .hk-media[hidden] { display: none; }

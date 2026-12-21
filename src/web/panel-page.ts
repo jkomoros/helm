@@ -40,7 +40,7 @@ export function panelCsp(
   return "sandbox allow-scripts; default-src 'none'; " +
     `script-src 'unsafe-inline'${vendor}${files}; ` +
     "style-src 'unsafe-inline'; " +
-    `img-src data: blob:${media}; font-src data:; ` +
+    `img-src data: blob:${media}${files}; font-src data:; ` +
     `media-src data: blob:${media}; ${connect}` +
     "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 }

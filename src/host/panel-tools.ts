@@ -247,8 +247,11 @@ const HTML_PATH = {
 const FILES = {
   type: "strings" as const,
   description: "Files or directories, in your working directory or " +
-    "repository, whose 3D models the page may read: what <helm-model src> " +
-    "and helm.file(path) load. Nothing else is readable by the page.",
+    "repository, the page may read: 3D models and their textures (what " +
+    "<helm-model src> loads), and a viewer you bring: its modules " +
+    "(await import(helm.file(path)); their relative imports work), " +
+    "styles (a <link> to helm.file(path)), fonts, and data (JSON, CSV, " +
+    "fetch(helm.file(path))). Nothing else is readable by the page.",
   optional: true,
 };
 const PANEL = {

@@ -277,7 +277,7 @@ const FORMATS_PAGE = `<p>Which variant?</p>
 <script type="module">
 const models = [...document.querySelectorAll("helm-model")];
 const note = (m) => m.querySelector(".hk-model-note")?.textContent ?? "(none)";
-const settled = (m) => ["", "Tap to turn and zoom"].includes(note(m)) ||
+const settled = (m) => ["", "Tap", "Tap to turn and zoom"].includes(note(m)) ||
   /could not|not shared|not a format|cannot/.test(note(m));
 const until = async (test, ms = 15000) => {
   for (let t = 0; t < ms && !test(); t += 100) await new Promise((r) => setTimeout(r, 100));
@@ -319,6 +319,62 @@ state.collected = helmCollect();
 parent.postMessage({ check: state }, "*");
 </script>`;
 
+// A viewer the agent brings (slice 4): a module importing a sibling, a
+// stylesheet, and data, all in a declared directory; and one not declared.
+await Deno.mkdir(`${cwd}/viewer`, { recursive: true });
+await Deno.mkdir(`${cwd}/private`, { recursive: true });
+await Deno.writeTextFile(
+  `${cwd}/viewer/scale.mjs`,
+  "export const scale = (n, max) => Math.round((n / max) * 100);\n",
+);
+await Deno.writeTextFile(
+  `${cwd}/viewer/chart.mjs`,
+  `import { scale } from "./scale.mjs";
+export function draw(csv, into) {
+  const rows = csv.trim().split("\\n").slice(1).map((l) => l.split(","));
+  const max = Math.max(...rows.map((r) => +r[1]));
+  for (const [label, n] of rows) {
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    bar.style.width = scale(+n, max) + "%";
+    bar.textContent = label;
+    into.append(bar);
+  }
+  return rows.length;
+}
+`,
+);
+await Deno.writeTextFile(
+  `${cwd}/viewer/chart.css`,
+  ".bar { background: rgb(200, 100, 50); margin: 2px 0; }\n",
+);
+await Deno.writeTextFile(
+  `${cwd}/viewer/data.csv`,
+  "layer,minutes\nbase,4\nwalls,9\ntop,2\n",
+);
+await Deno.writeTextFile(`${cwd}/private/other.mjs`, "export const x = 1;\n");
+
+const OWN_PAGE = `<p>Minutes per part</p>
+<div id="chart"></div>
+<script type="module">
+const state = { key: "own" };
+const link = document.createElement("link");
+link.rel = "stylesheet";
+link.href = helm.file("viewer/chart.css");
+const styled = new Promise((resolve) => { link.onload = () => resolve("loaded"); link.onerror = () => resolve("error"); });
+document.head.append(link);
+state.css = await styled;
+try {
+  const { draw } = await import(helm.file("viewer/chart.mjs"));
+  const csv = await (await fetch(helm.file("viewer/data.csv"))).text();
+  state.rows = draw(csv, document.getElementById("chart"));
+  state.color = getComputedStyle(document.querySelector(".bar")).backgroundColor;
+} catch (error) { state.error = String(error); }
+try { await import(helm.file("private/other.mjs")); state.undeclared = "imported"; }
+catch { state.undeclared = "refused"; }
+parent.postMessage({ check: state }, "*");
+</script>`;
+
 const r = await rig();
 const id = await r.start();
 const opened = await r.driver.tool(id, "open_panel", {
@@ -343,6 +399,14 @@ const formats = await r.driver.tool(formatsId, "open_panel", {
 });
 if (formats.isError) throw new Error(formats.text);
 r.finish(formatsId, "Opened a panel.");
+const ownId = await r.start("chart the print");
+const own = await r.driver.tool(ownId, "open_panel", {
+  title: "Minutes per part",
+  html: OWN_PAGE,
+  files: ["viewer"],
+});
+if (own.isError) throw new Error(own.text);
+r.finish(ownId, "Opened a panel.");
 r.finish(id, "Opened a panel.");
 r.finish(phoneId, "Opened a panel.");
 await settle();
@@ -563,7 +627,9 @@ try {
   const notes = Object.entries(formatsSeen?.notes ?? {});
   expect(
     notes.length === 10 &&
-      notes.every(([, note]) => note === "" || note === "Tap to turn and zoom"),
+      notes.every(([, note]) =>
+        ["", "Tap", "Tap to turn and zoom"].includes(note as string)
+      ),
     "OBJ, 3MF (as choices), PLY points, GLB, G-code and STL all load",
   );
   expect(
@@ -588,6 +654,20 @@ try {
   expect(formatsSeen?.collected?.pick === "b", "a model option is picked");
   await sleep(1500);
   await capture("formats");
+
+  await evaluate(`window.__checks = {}; location.reload()`);
+  await sleep(1500);
+  await evaluate(`${listen} location.hash = "#/s/${ownId}"`);
+  const ownSeen: any = await report("own");
+  console.log(JSON.stringify(ownSeen));
+  expect(
+    ownSeen?.rows === 3 && ownSeen?.css === "loaded" &&
+      ownSeen?.color === "rgb(200, 100, 50)",
+    "a page imports its agent's own module (and its sibling), styles and data",
+  );
+  expect(ownSeen?.undeclared === "refused", "but no module not declared");
+  await sleep(800);
+  await capture("own");
 } finally {
   ws.close();
   browser.kill();

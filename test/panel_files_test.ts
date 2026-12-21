@@ -40,7 +40,17 @@ Deno.test("a page may read only model formats, and nothing behind a dot", () => 
   const png = panelFileKind("/a/skin.png")!;
   assert(png.mark!(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10])));
   assert(!png.mark!(new TextEncoder().encode("<svg>")));
-  for (const name of ["/a/x.html", "/a/x.js", "/a/x.json", "/a/.stl", "/a/x"]) {
+  // A viewer the agent brings: its code, styles, fonts and data.
+  assertEquals(
+    panelFileKind("/a/chart.mjs")?.type.split(";")[0],
+    "text/javascript",
+  );
+  assertEquals(panelFileKind("/a/points.csv")?.type.split(";")[0], "text/csv");
+  assertEquals(panelFileKind("/a/map.geojson")?.type, "application/geo+json");
+  // Never a page, a script that could be one, or anything unnamed.
+  for (
+    const name of ["/a/x.html", "/a/x.svg", "/a/x.env", "/a/.stl", "/a/x"]
+  ) {
     assertEquals(panelFileKind(name), undefined, name);
   }
   assert(hasDotSegment("/home/alice/.ssh/id.stl"));
@@ -86,7 +96,7 @@ Deno.test("a file is opened only under what was declared, links resolved", async
   await Deno.writeFile(join(dir, "out/part.stl"), stl());
   await Deno.writeFile(join(dir, "out/v2/part.stl"), stl());
   await Deno.writeFile(join(dir, "other.stl"), stl());
-  await Deno.writeTextFile(join(dir, "out/notes.txt"), "hi");
+  await Deno.writeTextFile(join(dir, "out/notes.html"), "<p>hi");
   await Deno.writeTextFile(join(dir, "out/fake.glb"), "<html>");
   await Deno.writeFile(join(out, "secret.stl"), stl());
   await Deno.symlink(join(out, "secret.stl"), join(dir, "out/away.stl"));
@@ -101,7 +111,8 @@ Deno.test("a file is opened only under what was declared, links resolved", async
   assert(await opens("out/v2/part.stl"));
   assert(await opens(join(dir, "out/part.stl")));
   assert(!await opens("other.stl"), "not declared");
-  assert(!await opens("out/notes.txt"), "not a model");
+  assert(!await opens("out/notes.html"), "not a kind a page reads");
+  assert(await opens("out/v2/part.stl"));
   assert(!await opens("out/fake.glb"), "no glTF mark");
   assert(!await opens("out/away.stl"), "a link that leads out");
   assert(!await opens("out/../other.stl"), "a way out by ..");
@@ -157,6 +168,11 @@ Deno.test("a panel's policy lets its page read its own files and import helm's l
     policy,
   );
   assert(policy.includes("connect-src http://h/panel-files/p/;"), policy);
+  assert(
+    policy.includes("style-src 'unsafe-inline' http://h/panel-files/p/;"),
+    policy,
+  );
+  assert(policy.includes("font-src data: http://h/panel-files/p/;"), policy);
   assert(policy.includes("sandbox allow-scripts"));
   // Without them, as before: no reads at all.
   assert(!panelCsp().includes("connect-src"));

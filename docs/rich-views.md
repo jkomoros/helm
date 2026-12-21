@@ -1,7 +1,77 @@
 # Rich views: interactive 3D and other heavy viewers in a panel
 
-Status: slice 1 built (see [Slice 1, as built](#slice-1-as-built)); the rest is
-design.
+Status: slices 1 to 4 built (see [Slice 1, as built](#slice-1-as-built),
+[Slices 2 and 3, as built](#slices-2-and-3-as-built) and
+[Slice 4, as built](#slice-4-as-built)); the rest is design.
+
+## Slice 4, as built
+
+A page brings its own viewer: a charting library, a map renderer, code of the
+agent's own, with its data, offline, and helm need not know the library.
+
+- **What is read.** Beside models and textures, `/panel-files/` serves `js`,
+  `mjs`, `css`, `json`, `geojson`, `csv`, `tsv`, `txt`, and `woff`/`woff2` (by
+  their marks): from declared files and directories only, as every kind. Never
+  `html` or `svg`, which could run as a page of their own.
+- **How a page loads them.** The page's own address is `/panel/…`, so it asks by
+  `helm.file`: `await import(helm.file("viewer/chart.mjs"))` (whose own relative
+  imports then resolve under the same route), a `<link
+  rel="stylesheet">` to
+  `helm.file("viewer/chart.css")`, `fetch(helm.file("viewer/data.csv"))`. A
+  static `import` of the agent's own module cannot be written: its address holds
+  the capability, known only when the page runs, and a page may not add an
+  import map of its own.
+- **The policy** of a page given files gains its own route on `style-src` and
+  `font-src` too. `script-src` and `connect-src` had it since slice 1.
+- **Not here:** `html_path`'s directory is not declared by itself, so a live
+  site (step 11) declares what its pages load; WebAssembly
+  (`'wasm-unsafe-eval'`) and workers (`worker-src`) are still left out.
+- **Checked.** `test/panel_files_test.ts` (the kinds, the policy);
+  `scripts/panel-model-check.ts` gained a page that imports its agent's module,
+  which imports a sibling, loads its stylesheet and draws bars from its CSV, and
+  cannot import a module that was not declared.
+
+## Slices 2 and 3, as built
+
+Every model format, choosing between models, galleries, and G-code.
+
+- **Formats.** `<helm-model>` draws STL, OBJ (with the MTL its `mtllib` names,
+  and that MTL's textures), PLY and PCD (as points when there are no faces,
+  coloured if the file is), GLB and glTF (its `.bin` and textures read beside
+  it), 3MF, and G-code. Each loader is imported only when a model of its format
+  is on the page. `kind` names the format when the name does not. Vendored,
+  pinned and hashed as in slice 1: `OBJLoader`, `MTLLoader`, `PLYLoader`,
+  `PCDLoader`, `GLTFLoader`, `3MFLoader`, with `BufferGeometryUtils`,
+  `SkeletonUtils` and `fflate`, which they import.
+- **Textures** are readable beside a declared model: `png`, `jpg`, `jpeg` and
+  `webp` by their marks join the kinds of `/panel-files/`, and a page given
+  files may show images from its own route (`img-src`).
+- **G-code** (`vendor/helm-model@1/formats.js`, plain functions tested in
+  `test/helm_model_formats_test.ts`): the extruding moves as line segments in
+  file order, a layer at each new height extruded at; absolute and relative
+  moves and extrusion (`G90`/`G91`, `M82`/`M83`), `G92`, arcs as chords, travel
+  left out; up is Z unless `up` says otherwise. Layers below the top are drawn
+  muted, the top one in helm's colour, both as draw ranges over one buffer, so
+  moving through a large file copies nothing. `layers="0-42"` (or `"7"`) sets
+  what is drawn; a slider under the model moves the top layer and says "Layer N
+  of M · Z"; the value carries `layers`. The agent pushes the layer a print is
+  on with `update_panel` data and the page sets the attribute. three's own
+  `GCodeLoader` is not used: it has no layers to scrub.
+- **`model` on `<helm-choices>`**, as `media`: the option's model, unnamed (its
+  view is not part of the answer), above its card; `up` on the option or on the
+  choices.
+- **Many on a page.** A model makes its WebGL context only once it is in view,
+  and the models on a page keep at most eight (`LIVE_MAX`). Past that, the one
+  out of view longest, else the oldest, gives its up, leaving a still of its
+  last view in its place, and takes one back when it is next drawn or tapped.
+  The shared renderer of the design was not needed: ten models in view stay
+  within eight contexts, and the stills cover the rest. In a narrow tile the
+  hint is "Tap".
+- **Checked.** `scripts/panel-model-check.ts` gained a page of ten models in one
+  panel: OBJ and 3MF as choices, a coloured PLY cloud, GLB, G-code and STL, all
+  loading; at most eight canvases; a model without one takes one back when
+  tapped; G-code layers set by attribute and by the slider, into the value; a
+  model option picked.
 
 ## Slice 1, as built
 

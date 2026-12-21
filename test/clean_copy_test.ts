@@ -210,3 +210,66 @@ Deno.test("only chrome selected copies nothing", () => {
     { text: "", html: "" },
   );
 });
+
+Deno.test("the html flavour keeps only semantic tags, with no style, class or colour", () => {
+  const styled = (tag: string, ...kids: Child[]) =>
+    el(tag, { class: "md x", style: "color: #fff; background: #111" }, ...kids);
+  const { html } = cleanCopy(message(
+    styled("h2", "A heading"),
+    styled(
+      "p",
+      "Hello ",
+      styled("strong", "Alice"),
+      ", see ",
+      el("a", {
+        href: "https://example.com/",
+        class: "link",
+        style: "color: blue",
+      }, "this"),
+      ".",
+    ),
+    styled(
+      "ul",
+      styled("li", styled("span", "one")),
+      styled("li", styled("em", "two")),
+    ),
+    styled("blockquote", styled("p", "quoted ", styled("code", "x"))),
+    styled("pre", el("code", { class: "language-js" }, "let a = 1;\n")),
+  ));
+  assertEquals(/style=|class=|color/i.test(html), false);
+  const allowed = new Set([
+    "p",
+    "strong",
+    "em",
+    "del",
+    "ul",
+    "ol",
+    "li",
+    "a",
+    "code",
+    "pre",
+    "br",
+    "hr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "div",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+  ]);
+  for (const [, tag] of html.matchAll(/<\/?([a-z0-9]+)/g)) {
+    assertEquals(allowed.has(tag), true, `unexpected <${tag}>`);
+  }
+  // Attributes: a link's href, and nothing else.
+  for (const [, attrs] of html.matchAll(/<[a-z0-9]+(\s[^>]*)>/g)) {
+    assertEquals(/^ href="https:\/\/example\.com\/"$/.test(attrs), true, attrs);
+  }
+});

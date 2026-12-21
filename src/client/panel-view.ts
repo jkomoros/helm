@@ -150,20 +150,21 @@ export function openPanelCard(
               .session}</span>
             <span title="Waiting since ${new Date(question.facts.since)
               .toLocaleString()}">waiting ${question.facts.waited}</span>
+            <span class="panel-question-closes">${home
+              ? "sending answers it"
+              : "sending answers and closes it"}</span>
             ${question.facts.summary
               ? html`<span class="panel-question-summary">${question.facts.summary}</span>`
               : nothing}
           </div>
-          <div class="held-hint panel-question-hint">
-            A page made by the agent. Your answer on it is shown below the
-            page; sending it, or words in the box, answers it and closes the
-            page.
-          </div>
         `
         : html`
           <div class="held-head">
-            <strong>${panel.title}</strong>
-            <span class="badge">${home ? "home" : "open panel"}</span>
+            <strong title="${home
+              ? "This project's home, made by its agent. Each send goes to the agent as a message."
+              : "Made by the agent and left open. Each send goes to it as a message."}">${panel
+              .title}</strong>
+            ${home ? html`<span class="badge">home</span>` : nothing}
             ${fullScreenButton(panel.id, context.expanded, context.toggle)}
             ${home ? nothing : html`
               <button
@@ -172,13 +173,6 @@ export function openPanelCard(
                 @click="${() => context.close()}"
               >Close</button>
             `}
-          </div>
-          <div class="held-hint">
-            ${home
-              ? "Made by the agent and kept as this project's home."
-              : "Made by the agent and left open, so you can steer it while it works."}
-            What it would send is shown below the page; each send goes to the
-            agent as a message.
           </div>
         `}
       ${panel.live?.stale
@@ -269,7 +263,7 @@ export function openPanelCard(
           data-draft="${openPanelNote(panel.id)}"
           placeholder="${question
             ? "Or answer in words…"
-            : "Or say it in words…"}"
+            : "Write to the agent…"}"
           autocomplete="off"
         >
         <button

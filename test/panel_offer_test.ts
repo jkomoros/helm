@@ -110,6 +110,17 @@ Deno.test("Send sends the value shown, with the user's words", () => {
   assertEquals(sendPlan(null, " ", 5000).kind, "refuse");
 });
 
+Deno.test("a page that offers nothing gets no line of helm's", () => {
+  // A page that only shows something (a camera) says nothing: Send, off,
+  // is enough.
+  assertEquals(sendState(null, "", "Send"), {
+    enabled: false,
+    label: "Send",
+    sends: "none",
+    says: "",
+  });
+});
+
 Deno.test("an incomplete offer cannot be sent; words alone still can", () => {
   const at = shown({ data: '{"pick":"again","why":""}', missing: "Say why" });
   const refused = sendPlan(at, "", 5000);

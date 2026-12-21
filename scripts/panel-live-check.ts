@@ -347,8 +347,7 @@ await act("send", { from: "two" });
 await sleep(300);
 expect(
   "what the page gives is ready to send",
-  /from/.test(await text(".pane.home .open-panel")) &&
-    !/Nothing to send yet/.test(await text(".pane.home .open-panel")),
+  /from/.test(await text(".pane.home .panel-offer")),
 );
 before = await count();
 await act("click", "#three");
@@ -361,7 +360,7 @@ expect(
 );
 expect(
   "going on drops what the last page gave to send",
-  /Nothing to send yet/.test(await text(".pane.home .open-panel")),
+  !(await shown(".pane.home .panel-offer")),
 );
 
 // Ways out, none of which lead anywhere.

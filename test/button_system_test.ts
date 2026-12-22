@@ -45,6 +45,7 @@ const ALLOWED: Record<string, string> = {
   "shortcuts-button": "the rail foot's Shortcuts line, rail-sized",
   "parked-line": "a rail line under Needs you",
   "awaiting-head": "the Awaiting section's head line, a fold",
+  "board-row": "a status board's workstream row: a fold, a line of the list",
   "new-button": "the header's + New, as tall as the header's icon buttons",
   "new-templates": "the header's + New split half",
   // The usage panel: a dense meter table whose rows and heads are buttons.

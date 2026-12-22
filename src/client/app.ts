@@ -159,6 +159,7 @@ import {
 import { fullScreenKey, needsView, panelDraft } from "./held-view.ts";
 import { sheetOpenedKey } from "./panel-question.ts";
 import {
+  boardSessions,
   type DashboardNeed,
   dashboardView,
   recentSessions,
@@ -10463,6 +10464,7 @@ export class HelmApp extends LitElement {
         html`${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#cliBanners()} ${this.#updateBanner()} ${this.#redCiCards()}`,
       awaiting: this.#awaitingGroup(true),
       working: workingSessions(this.#sessions.values()),
+      boards: boardSessions(this.#sessions.values()),
       recent: recentSessions(this.#sessions.values(), new Set(needing), now),
       health: html`${remoteCpuView(limits)} ${cpuLineView(limits)} ${
         keepAwakeView(limits)

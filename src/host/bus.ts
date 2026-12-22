@@ -34,6 +34,15 @@ import {
   MAX_ASSUMPTION,
 } from "./assumptions.ts";
 import {
+  BoardError,
+  type BoardEvent,
+  boardEvent,
+  boardText,
+  linkedSessions,
+  parseBoard,
+  patchBoard,
+} from "./board.ts";
+import {
   GOAL_KIND,
   GoalError,
   goalEvent,
@@ -821,6 +830,15 @@ they will show as having informed the pitch you then mark.
 
 Write a plan as a list. As its items land, call mark_progress with the
 numbers done and under way; the user sees them ticked off on the plan.
+
+A plan is one flat list. When the work is a larger project (three or more
+workstreams, or sub-agents, pull requests and blockers over many turns), keep
+a status board with set_status_board instead: its sections and items head your
+overview and show in a line on the user's dashboard. Do not also keep a marked
+plan of the same items. Link each item to its child session or pull request, and helm shows
+their live state beside yours. Update it at each milestone (a child started or
+reported, a PR merged, a blocker found or cleared) with \`updates\`, not on
+every step, and clear it when the project is done.
 
 When a pitch or report you marked is superseded, or what it asked of the
 user is done, mark a new one or let it fold away as it ages: never let an
@@ -2202,6 +2220,64 @@ export class Bus {
           },
         },
         (args) => this.#markProgress(sessionId, args),
+      ),
+      tool(
+        "set_status_board",
+        "Sets this session's status board: for a long project of many " +
+          "steps (workstreams, sub-agents, pull requests, blockers), a " +
+          "structured status the user reads at the top of your overview, " +
+          "and in a line on their dashboard. Either set it whole, with " +
+          "`title` and `sections` (each call replaces the board), or " +
+          "change items by id with `updates`. Link an item to a session " +
+          "or a pull request and helm shows its live state beside yours. " +
+          "Update it at each milestone, not every step. `clear: true` " +
+          "takes it down.",
+        {
+          title: {
+            type: "string",
+            description: "The project, in a few words. With `sections`.",
+            optional: true,
+          },
+          state: {
+            type: "string",
+            description: "Where it stands overall, in one line.",
+            optional: true,
+          },
+          sections: {
+            type: "objects",
+            description: "The workstreams, in order: each {title, items}. " +
+              "An item is {text, state, id?, note?, owner?, session?, pr?, " +
+              "ref?, url?}: state is todo, doing, blocked, waiting, done " +
+              "or dropped; id names it for `updates` (left out, made from " +
+              "its text); session a session id; pr owner/name#N; ref a " +
+              "commit or branch.",
+            optional: true,
+          },
+          updates: {
+            type: "objects",
+            description: "Changes to items already on the board: each " +
+              "{item: its id, state?, note?, session?, pr?, ref?, url?, " +
+              "owner?}.",
+            optional: true,
+          },
+          blockers: {
+            type: "strings",
+            description: "What holds the project up, one a line. Given, " +
+              "replaces the list; [] empties it.",
+            optional: true,
+          },
+          next: {
+            type: "strings",
+            description: "What comes next, one a line. As blockers.",
+            optional: true,
+          },
+          clear: {
+            type: "boolean",
+            description: "true: take the board down, the project done.",
+            optional: true,
+          },
+        },
+        (args) => this.#setStatusBoard(sessionId, args),
       ),
       tool(
         "note_assumption",
@@ -3878,6 +3954,98 @@ export class Bus {
       (native.replaces ? `, replacing ${native.replaces}` : "") +
       ". The user sees it on your overview and may lock or reject it; " +
       "go on with it as assumed until they do.";
+  }
+
+  /**
+   * An agent sets or patches its own session's status board (`board.ts`).
+   * Each call writes the whole board as it then stands.
+   */
+  #setStatusBoard(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    const fold = this.#port.overview(caller.id).board;
+    const current = fold.board();
+    const given = (key: string) => args[key] !== undefined;
+    let native: BoardEvent;
+    let touched: string[] = [];
+    try {
+      if (args.clear === true) {
+        const other = [
+          "title",
+          "sections",
+          "updates",
+          "state",
+          "blockers",
+          "next",
+        ]
+          .filter(given);
+        if (other.length > 0) {
+          throw new BoardError(
+            `clear takes nothing else; ${other.join(", ")} would be lost.`,
+          );
+        }
+        if (!current) return "There is no board to clear.";
+        native = { board: null, op: "clear" };
+      } else if (given("sections")) {
+        if (given("updates")) {
+          throw new BoardError(
+            "Give sections to set the whole board, or updates to change it: " +
+              "not both.",
+          );
+        }
+        native = { board: parseBoard(args), op: "set" };
+      } else {
+        if (given("title")) {
+          throw new BoardError(
+            "title is set with sections, the whole board; a patch keeps it.",
+          );
+        }
+        if (!current) {
+          throw new BoardError(
+            "You have no board yet: set it whole with title and sections.",
+          );
+        }
+        if (
+          !given("updates") && !given("state") && !given("blockers") &&
+          !given("next")
+        ) {
+          throw new BoardError(
+            "Give sections to set the board, or updates, state, blockers " +
+              "or next to change it.",
+          );
+        }
+        const patched = patchBoard(current, args);
+        native = { board: patched.board, op: "patch" };
+        touched = patched.touched;
+      }
+      if (native.board) {
+        const before = new Set(current ? linkedSessions(current) : []);
+        const unknown = linkedSessions(native.board).filter((id) =>
+          !before.has(id) && !this.#port.store.session(id)
+        );
+        if (unknown.length > 0) {
+          throw new BoardError(
+            `helm has no session ${unknown.join(", ")}: link a session by ` +
+              "the id spawn_session or list_sessions gave.",
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof BoardError) throw new BusError(error.message);
+      throw error;
+    }
+    if (
+      native.board && current &&
+      JSON.stringify(native.board) === JSON.stringify(current)
+    ) {
+      return "That is the board already; nothing changed.";
+    }
+    this.#port.append([[caller.id, boardEvent(native)]]);
+    if (!native.board) return "Board cleared.";
+    if (native.op === "patch") {
+      return `Board updated: ${boardText(native.board, touched)}`;
+    }
+    return "Board set. The user sees it at the top of your overview. " +
+      "Items, by id:\n" + boardText(native.board);
   }
 
   /**

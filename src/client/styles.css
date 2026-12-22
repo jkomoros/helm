@@ -7858,6 +7858,302 @@ button.plain.fam-more {
   margin-top: 4px;
 }
 
+/* A session's status board (board-view.ts): workstream rows that open. */
+.ov-board {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.ov-board > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-size: 12.5px;
+}
+
+.ov-board > header h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.ov-board > header .spacer {
+  flex: 1;
+}
+
+.ov-board .board-at.stale {
+  color: var(--waiting);
+}
+
+.ov-board .board-state {
+  margin: 4px 0 6px;
+  font-size: 13.5px;
+}
+
+.board-bar {
+  display: flex;
+  height: 6px;
+  min-width: 40px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--line);
+  gap: 1px;
+}
+
+.ov-board > .board-bar {
+  margin: 6px 0 8px;
+}
+
+.board-bar .seg {
+  flex-basis: 0;
+}
+
+.board-bar .seg.done {
+  background: var(--working);
+}
+
+.board-bar .seg.doing {
+  background: var(--accent);
+}
+
+.board-bar .seg.waiting {
+  background: var(--muted);
+}
+
+.board-bar .seg.blocked {
+  background: var(--error);
+}
+
+.board-bar .seg.todo {
+  background: color-mix(in srgb, var(--muted) 30%, var(--line));
+}
+
+.board-blockers {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--error);
+}
+
+.board-blockers li,
+.board-conflicts {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.board-conflicts {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+
+.board-blockers .icon,
+.board-conflicts .icon,
+.board-conflict .icon,
+.board-blocked .icon,
+.board-live .icon {
+  width: 12px;
+  height: 12px;
+  align-self: center;
+  flex: none;
+}
+
+.board-sections,
+.board-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.board-section + .board-section {
+  border-top: 1px solid var(--line);
+}
+
+.board-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) minmax(48px, 120px) auto auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 0;
+  text-align: left;
+  color: inherit;
+  font-size: 13.5px;
+}
+
+.board-row .chev {
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+
+.board-section.open .board-row .chev {
+  transform: rotate(90deg);
+}
+
+.board-row-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-row-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.board-blocked {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--error);
+}
+
+.board-items {
+  padding: 0 0 8px 22px;
+}
+
+.board-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 13px;
+}
+
+.board-item .plan-mark {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
+.board-item.done .plan-mark {
+  color: var(--working);
+}
+
+.board-item.done .board-item-text,
+.board-item.dropped .board-item-text {
+  color: var(--muted);
+}
+
+.board-item.dropped .board-item-text {
+  text-decoration: line-through;
+}
+
+.board-item.blocked .plan-mark {
+  color: var(--error);
+}
+
+.board-item.waiting .plan-mark {
+  color: var(--muted);
+}
+
+.board-item.todo .plan-mark {
+  color: var(--muted);
+}
+
+.board-item .doing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.board-item-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.board-item-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.board-item.doing .board-item-text {
+  font-weight: 600;
+}
+
+.board-owner,
+.board-note {
+  font-size: 12px;
+}
+
+.board-note {
+  overflow-wrap: anywhere;
+}
+
+.board-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.board-live:hover {
+  color: var(--text);
+}
+
+.board-live .dot {
+  width: 7px;
+  height: 7px;
+}
+
+.board-ref {
+  font-size: 11.5px;
+  color: var(--muted);
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-conflict {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--waiting);
+}
+
+.board-next {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.board-next ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
+@media (max-width: 480px) {
+  .board-row {
+    grid-template-columns: 14px minmax(0, 1fr) 48px auto auto;
+    gap: 6px;
+  }
+
+  .board-items {
+    padding-left: 8px;
+  }
+}
+
 /* The turn before's last word, while a new turn runs: folded to a line. */
 .ov-card.latest.previous header .fold {
   display: inline-flex;
@@ -10666,6 +10962,21 @@ helm-quick-pass-strip[hidden] {
 .dashboard .dash-row-line {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.dashboard .dash-board-bar {
+  display: block;
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.dashboard .dash-board-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--working);
 }
 
 .dashboard .dash-row-line.failed {

@@ -14,6 +14,7 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import type { SessionRecord } from "../host/types.ts";
+import { boardLine } from "./board-view.ts";
 import { icon } from "./icons.ts";
 import { ago } from "./remote-cpu.ts";
 
@@ -40,6 +41,8 @@ export interface DashboardCtx {
   /** Waiting on others, open. */
   awaiting: TemplateResult | typeof nothing;
   working: SessionRecord[];
+  /** Sessions with a status board, as `boardSessions` orders them. */
+  boards: SessionRecord[];
   recent: SessionRecord[];
   /** Usage, CPU, keep-awake: the sidebar's foot. */
   health: TemplateResult;
@@ -114,6 +117,23 @@ export function workingLine(session: SessionRecord): string {
   return session.phase?.goal ?? "working";
 }
 
+/**
+ * Sessions keeping a status board with work left, not archived: those with
+ * blocked items first, then the most lately updated. A board all done is
+ * history, whether or not its agent cleared it.
+ */
+export function boardSessions(
+  sessions: Iterable<SessionRecord>,
+): SessionRecord[] {
+  return [...sessions].filter((session) => {
+    const board = session.phase?.board;
+    return !session.archived && !!board && board.done < board.total;
+  }).sort((a, b) =>
+    Number(b.phase!.board!.blocked > 0) - Number(a.phase!.board!.blocked > 0) ||
+    b.phase!.board!.at.localeCompare(a.phase!.board!.at)
+  );
+}
+
 /** How far through a plan it is, "3/7", from its todo list or its marks. */
 export function planProgress(session: SessionRecord): string | null {
   const own = session.phase?.turn?.plan;
@@ -172,6 +192,12 @@ export function dashboardView(ctx: DashboardCtx): TemplateResult {
               ctx.working.map((session) => workingRow(session, ctx.now))
             }</ul>`}
         </section>
+        ${ctx.boards.length === 0 ? nothing : html`
+          <section class="dash-panel dash-boards">
+            <h2>Boards <span class="dash-count">${ctx.boards.length}</span></h2>
+            <ul>${ctx.boards.map((session) => boardRow(session, ctx.now))}</ul>
+          </section>
+        `}
         ${ctx.awaiting === nothing ? nothing : html`
           <section class="dash-panel dash-awaiting">${ctx.awaiting}</section>
         `}
@@ -237,6 +263,28 @@ function workingRow(session: SessionRecord, now: number): TemplateResult {
             ? html`<span>${ago(since, now).replace(" ago", "")}</span>`
             : nothing}
         </span>
+      </a>
+    </li>
+  `;
+}
+
+function boardRow(session: SessionRecord, now: number): TemplateResult {
+  const board = session.phase!.board!;
+  const share = board.total > 0 ? board.done / board.total : 0;
+  return html`
+    <li>
+      <a class="dash-row" href="#/s/${session.id}">
+        <span class="dot ${session.status}"></span>
+        <span class="dash-row-body">
+          <span class="dash-row-title">${session.title}</span>
+          <span class="dash-row-line" title="${boardLine(board)}">${boardLine(
+            board,
+          )}</span>
+          <span class="dash-board-bar" role="img"
+            aria-label="${board.done} of ${board.total} done"><span
+              style="width: ${Math.round(share * 100)}%"></span></span>
+        </span>
+        <span class="dash-row-meta">${ago(Date.parse(board.at), now)}</span>
       </a>
     </li>
   `;

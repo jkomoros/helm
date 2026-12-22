@@ -1383,6 +1383,8 @@ export interface SessionPhase {
   goal?: string;
   /** Its current plan's progress, while items are left to do. */
   plan?: { version: number; done: number; total: number };
+  /** Its status board in a line, while it has one. */
+  board?: BoardGlance;
   /**
    * Its pull request's CI, from the newest lifecycle the host looked up for
    * an overview; never looked up for the row. `text` is the strip's detail.
@@ -1701,6 +1703,116 @@ export interface SessionOverview {
    * it rests or the turn has shown nothing yet.
    */
   turn?: OverviewTurn;
+  /** Its status board, filled from live state; left out until it has one. */
+  board?: OverviewBoard;
+}
+
+/** Where an item of a status board stands, as the agent says. */
+export type BoardState =
+  | "todo"
+  | "doing"
+  | "blocked"
+  | "waiting"
+  | "done"
+  | "dropped";
+
+/** One item of a status board, as the agent set it (`board.ts`). */
+export interface BoardItem {
+  /** Unique within the board: what a patch names. */
+  id: string;
+  text: string;
+  state: BoardState;
+  note?: string;
+  owner?: string;
+  /** A session it is linked to: helm shows that session's own status. */
+  session?: string;
+  /** A pull request, `owner/name#N`: helm shows its state where it knows it. */
+  pr?: string;
+  /** A commit or a branch, shown as written. */
+  ref?: string;
+  /** An http(s) link. */
+  url?: string;
+}
+
+export interface BoardSection {
+  title: string;
+  items: BoardItem[];
+}
+
+/**
+ * A session's status board: a long project's workstreams and their items,
+ * set whole by the agent's `set_status_board` and patched item by item.
+ */
+export interface StatusBoard {
+  title: string;
+  /** The overall state, in a line. */
+  state?: string;
+  sections: BoardSection[];
+  blockers?: string[];
+  next?: string[];
+}
+
+/** What helm knows now of a board item's linked session. */
+export interface BoardLiveSession {
+  title: string;
+  /** `gone`: helm has no such session. */
+  status: SessionStatus | "archived" | "gone";
+  /** Its newest report, in a line. */
+  report?: string;
+  /** When it sent that report (ISO). */
+  reportAt?: string;
+}
+
+/** What helm already knows of a board item's linked pull request. */
+export interface BoardLivePull {
+  state: PullState;
+  checks: ChecksState;
+  url: string;
+  title: string;
+}
+
+/** A board item as the overview shows it: the agent's word and the live. */
+export interface OverviewBoardItem extends BoardItem {
+  live?: { session?: BoardLiveSession; pull?: BoardLivePull };
+  /**
+   * The live state disagrees with the agent's (it says doing, the session
+   * is archived): a few words on how. Both are shown.
+   */
+  conflict?: string;
+}
+
+export interface OverviewBoardSection {
+  title: string;
+  items: OverviewBoardItem[];
+  /** Items in each state. */
+  counts: Record<BoardState, number>;
+}
+
+/** A session's status board, filled from live state, for its overview. */
+export interface OverviewBoard {
+  title: string;
+  state?: string;
+  sections: OverviewBoardSection[];
+  blockers: string[];
+  next: string[];
+  /** Items in each state, across the board. */
+  counts: Record<BoardState, number>;
+  /** When the agent last set or patched it (ISO). */
+  at: string;
+  /** Its own turn ends since then. */
+  turnsAgo: number;
+  /** Items whose live state disagrees with the agent's. */
+  conflicts: number;
+}
+
+/** A status board in a line, for a row or the dashboard. */
+export interface BoardGlance {
+  title: string;
+  done: number;
+  /** Items not dropped. */
+  total: number;
+  blocked: number;
+  at: string;
 }
 
 /** One item of a session's own plan, as its provider's todo list has it. */

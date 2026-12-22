@@ -363,6 +363,7 @@ import {
   goalReminder,
   goalToldEvent,
 } from "./goal.ts";
+import type { BoardLookup } from "./board.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -5152,6 +5153,7 @@ export class AgentHost implements HostApi {
       this.#burnOfHead(head),
       (childId, messageId) =>
         this.#proposalState(sessionId, childId, messageId),
+      this.#boardLookup(),
     );
     const answers = this.#answersOf(session, root.fold);
     const answered = this.#question(session) ? 0 : root.fold.answered.length;
@@ -5159,6 +5161,42 @@ export class AgentHost implements HostApi {
       ...overview,
       ...(answers.length > 0 ? { answers } : {}),
       ...(answered > 0 ? { answered } : {}),
+    };
+  }
+
+  /**
+   * What helm knows now of a status board's linked sessions and pull
+   * requests: the session's own record and newest report, and the newest
+   * summary of the PR a lookup already brought. Nothing is fetched.
+   */
+  #boardLookup(): BoardLookup {
+    return {
+      session: (id) => {
+        const linked = this.#store.session(id);
+        if (!linked) return { title: id, status: "gone" };
+        const report = this.#overviewOf(id).report?.native.text;
+        const first = report?.split("\n").find((each) => each.trim())?.trim();
+        return {
+          title: linked.title,
+          status: linked.archived ? "archived" : linked.status,
+          ...(first
+            ? { report: first.length > 140 ? `${first.slice(0, 139)}…` : first }
+            : {}),
+        };
+      },
+      pull: (ref) => {
+        const match = ref.match(/^(.+)#(\d+)$/);
+        if (!match) return null;
+        const pull = this.#pulls.known(match[1], Number(match[2]));
+        return pull
+          ? {
+            state: pull.state,
+            checks: pull.checks,
+            url: pull.url,
+            title: pull.title,
+          }
+          : null;
+      },
     };
   }
 

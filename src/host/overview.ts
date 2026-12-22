@@ -14,6 +14,12 @@
 import { basename } from "node:path";
 import { ANSWER_ACK_KIND, type AnswerAck } from "./answer-ack.ts";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
+import {
+  BOARD_KIND,
+  BoardFold,
+  type BoardLookup,
+  composeBoard,
+} from "./board.ts";
 import { checksProgress } from "./checks.ts";
 import { GOAL_KINDS, GoalFold } from "./goal.ts";
 import { KEEPER_KIND, type KeeperEvent } from "./keepers.ts";
@@ -77,6 +83,7 @@ export const OVERVIEW_KINDS = [
   BUS_PARKED,
   BUS_REFILLED,
   ANSWER_ACK_KIND,
+  BOARD_KIND,
   ...ASSUMPTION_KINDS,
   ...GOAL_KINDS,
 ];
@@ -303,6 +310,8 @@ export class OverviewFold {
   assumptions = new AssumptionFold();
   /** What must be true before it is done, and who last said so. */
   goal = new GoalFold();
+  /** Its status board, as the agent last set it (`board.ts`). */
+  board = new BoardFold();
   /** The words the user kept and has not taken off, by their keep's seq. */
   keepers = new Map<number, OverviewKeeper>();
   /** How far the turn it is running has got: started over at each end. */
@@ -313,6 +322,7 @@ export class OverviewFold {
   apply(event: EventRecord): boolean {
     if (this.assumptions.apply(event)) return true;
     if (this.goal.apply(event)) return true;
+    if (this.board.apply(event)) return true;
     switch (event.kind) {
       case MARK_KIND:
         this.marks.push(logged(event as EventRecord & { native: MarkEvent }));
@@ -784,6 +794,8 @@ export function composeOverview(
     sessionId: string,
     messageId: string,
   ) => OverviewProposal["state"],
+  /** What helm knows now of a board item's linked session or PR. */
+  boardLookup?: BoardLookup,
 ): SessionOverview {
   const byParent = new Map<string, FamilyMember[]>();
   for (const member of descendants) {
@@ -880,6 +892,11 @@ export function composeOverview(
   const turn = root.fold.turn.view();
   // The ones the user dismissed are kept apart, for "N earlier" alone.
   const allMarks = root.fold.view(reviewOf(reviewers), true, proposalState);
+  const board = composeBoard(
+    root.fold.board,
+    boardLookup ?? { session: () => null, pull: () => null },
+    root.fold.points,
+  );
   return {
     sessionId: self.id,
     status: {
@@ -899,6 +916,7 @@ export function composeOverview(
       ? { keepers: [...root.fold.keepers.values()] }
       : {}),
     ...(busy(self.status) && turn ? { turn } : {}),
+    ...(board ? { board } : {}),
   };
 }
 
@@ -943,6 +961,8 @@ export function phaseFacts(
       total: items,
     };
   }
+  const board = fold.board.glance();
+  if (board) phase.board = board;
   const stages = landing?.lifecycle ?? [];
   const ci = stages.find((stage) => stage.name === "CI");
   const pull = landing?.branch

@@ -366,6 +366,21 @@ export class PullFinder {
   }
 
   /**
+   * The newest summary of a pull request any lookup has already brought,
+   * of any age: for a status board's linked item. Never looks one up.
+   */
+  known(repo: string, number: number): PullSummary | null {
+    let best: { at: number; pull: PullSummary } | null = null;
+    for (const { at, details } of this.#cache.values()) {
+      const pull = details.pulls?.find((each) =>
+        each.number === number && each.repo.toLowerCase() === repo.toLowerCase()
+      );
+      if (pull && (!best || at > best.at)) best = { at, pull };
+    }
+    return best?.pull ?? null;
+  }
+
+  /**
    * The session's details, reused if recent unless `fresh`. Two asks at
    * once share one lookup.
    */

@@ -295,6 +295,8 @@ export function stepOf(
       return { text: "set its goal", sort: "goal" };
     case "note_assumption":
       return { text: "noted an assumption", sort: "mark" };
+    case "set_status_board":
+      return { text: "updated its status board", sort: "mark" };
     case "WebSearch":
     case "webSearch":
       return {

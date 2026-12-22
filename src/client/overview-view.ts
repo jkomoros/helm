@@ -34,6 +34,7 @@ import type { markStale } from "../host/mark-stale.ts";
 import { asksLabel, lifecycleNeedsYou } from "./attention.ts";
 import { ago, pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
+import { boardSection } from "./board-view.ts";
 import { copyButton } from "./copy.ts";
 import {
   inlineMarkdown,
@@ -2512,6 +2513,9 @@ export function overviewView(given: OverviewContext): TemplateResult {
           each.sessionId === context.session.id
         ),
       )}
+      ${overview.board && !question
+        ? boardSection(overview.board, context.open, context.toggle)
+        : nothing}
       ${waitSection(context)}
       ${layout.sections.filter((each) => !bottom.has(each)).map((each) =>
         parts[each]()

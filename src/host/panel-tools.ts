@@ -105,7 +105,8 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   'label="Use these">, which draws no button: it offers helm one object ' +
   "of every named part's and input's value, by name, as the user works, " +
   'and helm\'s own Send takes its label (add require="why" for names ' +
-  "that must be filled in first). Items are strings or {id, label, " +
+  "that must be filled in first; in a panel left open, see open_panel " +
+  "on edits that send themselves). Items are strings or {id, label, " +
   "description}. " +
   '<helm-media name="cut" src="renders/cut.mp4"> plays a video, sound or ' +
   "image by path; its value is {t: seconds}, so a note sent beside it is a " +
@@ -170,7 +171,15 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
 const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "the user can steer you with it while you work: each time they send from " +
   "it, it reaches you as a message, in your turn if you are working, else " +
-  "starting one. Returns at once with the panel's id. The page is the same " +
+  "starting one. Edits send themselves where every named value is a " +
+  "<helm-rank>'s or a <helm-checklist>'s (or with <helm-send auto>, or " +
+  "`helm.offer(value, {auto: true})`): no Send, but once the user's edits " +
+  "settle (a few seconds), helm sends the newest value by itself, as one " +
+  'message that begins "[helm panel] The user changed your panel"; a ' +
+  "value superseded before it went is dropped, and one that only echoes " +
+  "data you pushed is never sent. <helm-send manual> keeps them for Send. " +
+  "A panel you park on as a question always waits for Send. " +
+  "Returns at once with the panel's id. The page is the same " +
   "as for show_panel: `html_path` for a file a tool wrote, or `html`; " +
   "inline <style> and <script>, nothing from the " +
   "network, `helm.media(path)` for a media file's `src`, " +

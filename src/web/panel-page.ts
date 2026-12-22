@@ -161,9 +161,17 @@ const BRIDGE = `<script>
     saidBusy = busy;
     post({ helm: "busy", busy });
   };
+  // When the user last changed something by hand: an offer made just
+  // after is theirs (user), which an auto offer needs before helm sends it
+  // by itself. One made by the page alone (data the agent pushed, a
+  // restore) is not, so it never echoes back to the agent.
+  let handAt = -Infinity;
   for (const type of ["input", "change"]) {
     addEventListener(type, (event) => {
-      if (event.isTrusted) edited = true;
+      if (event.isTrusted) {
+        edited = true;
+        handAt = Date.now();
+      }
       tellBusy();
     }, true);
   }
@@ -186,6 +194,7 @@ const BRIDGE = `<script>
       // The user changed a part by hand.
       touched() {
         edited = true;
+        handAt = Date.now();
         tellBusy();
       },
       // A part dragging near the edge of what is seen (<helm-rank>): y is
@@ -202,9 +211,11 @@ const BRIDGE = `<script>
   });
   Object.defineProperty(window, "helm", {
     value: Object.freeze({
-      // What the page's answer is now. It sends nothing: helm shows it in
-      // its own part of the card, where the user's one Send is. No value
-      // takes the offer back; options.missing says why it is not ready.
+      // What the page's answer is now. It sends nothing itself: helm shows
+      // it in its own part of the card, where the user's one Send is, or,
+      // with options.auto in a panel left open, sends it once the user's
+      // edits settle. No value takes the offer back; options.missing says
+      // why it is not ready.
       offer(value, options) {
         const message = { helm: "offer" };
         if (value !== undefined) {
@@ -218,6 +229,10 @@ const BRIDGE = `<script>
         if (options && typeof options.missing === "string") {
           message.missing = options.missing;
         }
+        // options.auto: in a panel left open (not a question), helm sends
+        // the value to the agent by itself once the user's edits settle.
+        if (options && options.auto === true) message.auto = true;
+        if (Date.now() - handAt < 1500) message.user = true;
         post(message);
       },
       // The older way: offers the value, and helm points at its Send.

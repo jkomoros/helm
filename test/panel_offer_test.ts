@@ -210,7 +210,7 @@ Deno.test("the page's bridge offers, and its kit's helm-send draws no button", (
   assertStringIncludes(page, 'const message = { helm: "offer" };');
   assertStringIncludes(page, 'post({ helm: "send", data: text });');
   // The kit gathers the values at each change and offers them.
-  assertStringIncludes(page, "helm.offer(values, { label, missing });");
+  assertStringIncludes(page, "helm.offer(values, { label, missing, auto });");
   assertStringIncludes(page, 'for (const type of ["input", "change"])');
   assert(!page.includes('hk-send"'), "no button of the page's own");
   assert(!/button[^\n]*hk-send/.test(page));

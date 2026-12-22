@@ -30,6 +30,7 @@ import {
 } from "./held-model.ts";
 import { markdown } from "./markdown.ts";
 import {
+  autoSays,
   folds,
   offerLines,
   parseShown,
@@ -666,6 +667,24 @@ export function panelOffer(
 ): { preview: TemplateResult; says: TemplateResult; state: SendState } {
   const shown = parseShown(context.draft(panelDraft(panelId)));
   const state = sendState(shown, words, fallback);
+  // A page that sends by itself: no value to read and send, only a quiet
+  // word on where its last change stands. The page shows the value.
+  if (shown?.auto) {
+    const said = autoSays(shown.auto);
+    return {
+      preview: html`${nothing}`,
+      says: said
+        ? html`
+          <div
+            class="held-hint offer-says auto-status ${shown.auto}"
+            role="status"
+            title="This page sends your changes to the agent by itself, a moment after you make them"
+          >${said}</div>
+        `
+        : html`${nothing}`,
+      state,
+    };
+  }
   const lines = shown?.offer.data === undefined
     ? []
     : offerLines(shown.offer.data);

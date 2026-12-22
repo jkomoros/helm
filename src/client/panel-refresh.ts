@@ -62,8 +62,13 @@ export function refreshPlan(facts: RefreshFacts): "current" | "reload" | "ask" {
   if (loaded === undefined || current === undefined || loaded === current) {
     return "current";
   }
-  const unsent = facts.offer !== null && !facts.offer.sent &&
-    facts.offer.offer.data !== undefined && !facts.offer.offer.missing;
+  const offer = facts.offer;
+  // An auto page's value is unsent until it has gone, or is the agent's own.
+  const unsent = offer === null
+    ? false
+    : offer.auto
+    ? offer.auto !== "sent" && offer.auto !== "agent"
+    : !offer.sent && offer.offer.data !== undefined && !offer.offer.missing;
   if (facts.busy || unsent || facts.words.trim() !== "") return "ask";
   return facts.reloadedFor === current ? "ask" : "reload";
 }

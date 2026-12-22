@@ -927,6 +927,13 @@ const SCRIPT = String.raw`
    * not ready while nothing is filled in (unless allow-empty), while a name
    * in require="why pick" is empty, or while its check(values) function
    * gives a reason.
+   *
+   * In a panel left open (not a question), helm sends the user's edits to
+   * the agent by itself once they settle: with auto, always; with manual,
+   * never (Send does); with neither, when every named value is a
+   * <helm-rank>'s or a <helm-checklist>'s, whose every state is a whole
+   * answer. Words, choices and the rest may be half done, so they wait for
+   * Send unless the page says auto.
    */
   let sender = null;
   let offered;
@@ -957,10 +964,27 @@ const SCRIPT = String.raw`
       ) missing = "Nothing filled in yet";
     }
     const label = sender.getAttribute("label") || "";
-    const text = JSON.stringify([values, label, missing]);
+    const auto = autoSends();
+    // Where its value goes: helm's Send, below the page; an auto page needs
+    // no word of its own, since helm says under it what it sent.
+    if (sender.note) {
+      sender.note.textContent = auto
+        ? ""
+        : "Send with \u201c" + (label || "Send") + "\u201d, below this page.";
+      sender.note.hidden = auto;
+    }
+    const text = JSON.stringify([values, label, missing, auto]);
     if (text === offered) return;
     offered = text;
-    helm.offer(values, { label, missing });
+    helm.offer(values, { label, missing, auto });
+  };
+  /** Whether helm sends this page's edits by itself (see above). */
+  const autoSends = () => {
+    if (sender.hasAttribute("manual")) return false;
+    if (sender.hasAttribute("auto")) return true;
+    const named = [...document.querySelectorAll("[name]")];
+    return named.length > 0 &&
+      named.every((node) => node instanceof Rank || node instanceof Checklist);
   };
   const schedule = () => {
     if (scheduled) return;
@@ -971,9 +995,8 @@ const SCRIPT = String.raw`
     connectedCallback() {
       if (!this.drawn) {
         this.drawn = true;
-        const label = this.getAttribute("label") || "Send";
-        this.append(el("div", "hk-send-note",
-          "Send with \u201c" + label + "\u201d, below this page."));
+        this.note = el("div", "hk-send-note", "");
+        this.append(this.note);
       }
       if (!sender || !sender.isConnected) sender = this;
       schedule();

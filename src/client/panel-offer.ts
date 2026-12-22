@@ -15,8 +15,17 @@
  *   answer under the user's finger;
  * - what the button says and whether it can be pressed (`sendState`);
  * - how the value reads (`offerLines`): from the value alone, never from
- *   labels the page gives, so what is read is what is sent.
+ *   labels the page gives, so what is read is what is sent;
+ * - for a page that sends by itself (`auto`, in a panel left open), where
+ *   each offer leaves its sending (`autoState`) and what helm says of it
+ *   (`autoSays`).
  */
+
+/**
+ * An auto page's edits go once they have stood this long unchanged, so a
+ * drag, or a run of them, is one message to the agent.
+ */
+export const AUTO_SETTLE_MS = 2500;
 
 /** A value must be shown unchanged this long before a press sends it. */
 export const SETTLE_MS = 400;
@@ -32,7 +41,20 @@ export interface Offer {
   label?: string;
   /** Why the value is not ready to send; with it, it cannot be sent. */
   missing?: string;
+  /**
+   * The page asks helm to send its value by itself once the user's edits
+   * settle. Kept only in a panel left open; a question waits for Send.
+   */
+  auto?: boolean;
 }
+
+/**
+ * Where an auto page's value stands. waiting: the user's change, to go
+ * once it settles; sending; sent; failed: not sent, and Send sends it;
+ * agent: the page changed by itself (data the agent pushed, a restore),
+ * which is the agent's own and is not sent back.
+ */
+export type AutoState = "waiting" | "sending" | "sent" | "failed" | "agent";
 
 /** An offer and when helm first showed it. */
 export interface ShownOffer {
@@ -40,6 +62,8 @@ export interface ShownOffer {
   at: number;
   /** It was sent as it stands (an open panel's, which can send again). */
   sent?: boolean;
+  /** An auto page's value in a panel left open: where its sending stands. */
+  auto?: AutoState;
 }
 
 const line = (value: unknown, max: number): string | undefined => {
@@ -77,6 +101,7 @@ export function readOffer(
     const missing = line(message.missing, MISSING_MAX);
     if (label) offer.label = label;
     if (missing) offer.missing = missing;
+    if (message.auto === true) offer.auto = true;
   }
   return offer.data === undefined && !offer.missing ? null : offer;
 }
@@ -110,9 +135,86 @@ export function takeOffer(
 ): string | null {
   if (!offer) return null;
   const same = shown !== null && shown.offer.data === offer.data &&
-    shown.offer.label === offer.label && shown.offer.missing === offer.missing;
+    shown.offer.label === offer.label &&
+    shown.offer.missing === offer.missing &&
+    shown.offer.auto === offer.auto;
   return JSON.stringify(same ? shown : { offer, at: now });
 }
+
+/**
+ * Where an auto page's value stands once `kept` is what is shown: `before`
+ * was shown until now, `user` says the user had just changed something by
+ * hand, `asks` that the panel is a question (whose answer waits for Send),
+ * and `lastSent` the value last sent from it. Undefined: not sent by
+ * itself, as any page's offer.
+ */
+export function autoState(
+  kept: ShownOffer,
+  before: ShownOffer | null,
+  facts: { user: boolean; asks: boolean; lastSent?: string },
+): AutoState | undefined {
+  if (!kept.offer.auto || facts.asks || !ready(kept)) return undefined;
+  // The same offer again: it stands where it stood.
+  if (before && before.at === kept.at && before.auto) return before.auto;
+  if (kept.offer.data === facts.lastSent) return "sent";
+  return facts.user ? "waiting" : "agent";
+}
+
+/**
+ * Each auto panel's wait for the user's change to settle: `wait` starts it
+ * again, so a run of changes ends in one `send`, `ms` after the last.
+ */
+export class AutoWaits {
+  #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  constructor(
+    readonly send: (id: string) => void,
+    readonly ms = AUTO_SETTLE_MS,
+  ) {}
+  has(id: string): boolean {
+    return this.#timers.has(id);
+  }
+  wait(id: string): void {
+    clearTimeout(this.#timers.get(id));
+    this.#timers.set(
+      id,
+      setTimeout(() => {
+        this.#timers.delete(id);
+        this.send(id);
+      }, this.ms),
+    );
+  }
+  cancel(id: string): void {
+    clearTimeout(this.#timers.get(id));
+    this.#timers.delete(id);
+  }
+  /** Sends at once what is waiting: the page is going. */
+  flush(): void {
+    for (const id of [...this.#timers.keys()]) {
+      this.cancel(id);
+      this.send(id);
+    }
+  }
+}
+
+/** What helm says, under the page, of an auto value's sending. */
+export function autoSays(state: AutoState | undefined): string {
+  switch (state) {
+    case "waiting":
+      return "Will send in a moment";
+    case "sending":
+      return "Sending\u2026";
+    case "sent":
+      return "Sent to the agent";
+    case "failed":
+      return "Not sent. Send sends it.";
+    default:
+      return "";
+  }
+}
+
+/** An auto value that Send would send: the user's, not yet gone. */
+const unsent = (shown: ShownOffer | null): boolean =>
+  shown?.auto === "waiting" || shown?.auto === "failed";
 
 /** What Send would send, and how its button reads. */
 export interface SendState {
@@ -136,6 +238,17 @@ export function sendState(
 ): SendState {
   const typed = words.trim() !== "";
   const missing = shown?.offer.missing;
+  // An auto value goes by itself: Send is for words, and takes along a
+  // change of the user's not yet gone, with nothing to read beside it.
+  if (shown?.auto) {
+    const page = unsent(shown);
+    return {
+      enabled: typed || page,
+      label: fallback,
+      sends: page ? (typed ? "both" : "page") : typed ? "words" : "none",
+      says: "",
+    };
+  }
   if (shown && ready(shown)) {
     return {
       enabled: true,
@@ -182,6 +295,8 @@ export function sendPlan(
   pressedAt?: number,
 ): SendPlan {
   const note = words.trim() || undefined;
+  // An auto value already gone, or the agent's own, is not sent again.
+  if (shown?.auto && !unsent(shown)) shown = null;
   if (!shown || !ready(shown)) {
     if (note) return { kind: "send", note };
     return {

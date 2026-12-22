@@ -887,6 +887,68 @@ badge turns `Stale` and the image dims.
 it can restart its writer: the page knows, the host does not, and a host-side
 watch of files would outlive any view.
 
+## Step 14, as built: edits that send themselves
+
+Reordering a `<helm-rank>` queue on a home changed only the value waiting under
+the page: nothing reached the agent until the user pressed Send. That surprises,
+for direct manipulation in a page left open: the row moved, so the user takes it
+as done.
+
+- **Which pages.** In a panel left open, or a home, a page sends the user's
+  edits by itself when its `<helm-send>` says `auto`, or when it says neither
+  `auto` nor `manual` and every named value on the page is a `<helm-rank>`'s or
+  a `<helm-checklist>`'s. Those are standing state whose every arrangement is a
+  whole answer, so each change is one to act on. Words may be half typed, and a
+  choice or a timecode is a commitment the user makes on purpose, so pages with
+  them still wait for Send unless they say `auto`; `manual` keeps even a rank
+  for Send. A page of its own says it with `helm.offer(value, {auto: true})`.
+  **A question never sends by itself**: show_panel's held card never does, and
+  an open panel the session parked on (`panel-sent`) is drawn as a question and
+  keeps its Send, since sending answers and closes it. The host refuses an auto
+  send to one (`panel-asks`).
+- **Only the user's change.** The bridge marks an offer `user` when the user
+  changed a field or a part by hand in the last 1.5 s (`touched`, or a trusted
+  `input`/`change`). An auto offer without it (data the agent pushed, a merge of
+  a new list, a restore after a reload) is the agent's own and is not sent back:
+  it would start a turn to tell the agent what it just said.
+- **One message for a run of changes.** helm's page waits until the user's
+  change has stood `AUTO_SETTLE_MS` (2.5 s) unchanged (`AutoWaits` in
+  `panel-offer.ts`); a newer change starts the wait again, so a run of drags is
+  one message, and a value superseded before it went is never sent. A tab hidden
+  or closed, or a move to another page of the panel, sends what waits at once. A
+  change undone before it went (back to the value last sent) sends nothing.
+- **Quota.** Each message to an idle session starts a turn; to a working one it
+  joins the running turn, as any message does. On the host, auto sends queued
+  behind a session's other commands give way to the newest from the same panel
+  (`#autoNewest` in `host.ts`), and the value last sent from a panel is not sent
+  again (another tab, a reload), so neither stacks turns.
+- **What the agent gets.** One message, from the user, as a Send's:
+  `[helm panel] The user changed your panel "Queue" (p-1). helm sends such
+  changes by itself once the user's edits settle, so this is where it stands
+  now (newer than any you had from it). This was reported by the panel's own
+  script, not typed by the user:`
+  and the value. It is kept in "Show what you sent".
+- **What the user sees.** No "To send" and no value (the page shows it): a quiet
+  word under the page, "Will send in a moment", "Sending…", "Sent to the agent",
+  or, if it failed, "Not sent. Send sends it." helm's box and Send stay, for
+  words; Send takes along a change still waiting, as one message. The kit's own
+  "Send with … below this page" line is not drawn on an auto page.
+
+**What changes in what is trusted:** nothing an agent may do. What goes is the
+same value, labelled the same way, that the user's Send would have sent from the
+same page; it is sent only after the user's own edit; the command is the user's
+page's, behind `authorize()`, and the host takes it only from the user
+(`fromHuman`), data alone, never words.
+
+**Checked.** `test/panel_auto_offer_test.ts`: what an offer leaves of its
+sending, Send beside it, and three quick changes as one send.
+`test/panel_auto_test.ts`, on the fake driver: an idle agent gets one message
+and the same value again is nothing; three auto sends queued behind a slow
+delivery are one message, the newest; a working agent gets it in its turn; a
+question refuses it. `scripts/panel-auto-check.ts`: in headless Chrome at phone
+and desktop sizes, reorders on a home reach the agent as one message, with
+helm's word under the page.
+
 ## Safari and phones
 
 Until this section everything above was seen in headless Chrome and the Mac app
@@ -1077,7 +1139,9 @@ lets the user act, and a part of it is drawn only while it says something:
   appears only once the page offers a value it calls ready; "Sent; can be sent
   again" after it went. A page that is not ready shows only its reason beside
   Send. A page that never offers (a camera, a chart) has nothing of helm's under
-  it but the box. "Show what you sent (n)" folds the sends away.
+  it but the box. "Show what you sent (n)" folds the sends away. A page whose
+  edits send themselves (step 14) shows no value and no "To send": only a quiet
+  word on where the user's last change stands, and Send is for words.
 
 What else may appear, each only while it is true:
 
@@ -1093,6 +1157,10 @@ What else may appear, each only while it is true:
 | The user went to another page of it      | Back, First page, and the page's file               |
 | A question (show_panel, or a park on it) | "asks you", the facts line, Close without answering |
 | A question on a phone                    | the card is a few lines; the page opens as a sheet  |
+| An auto page: the user's change settling | "Will send in a moment" (no "To send", no value)    |
+| An auto page: its change on its way      | "Sending…"                                          |
+| An auto page: its change has gone        | "Sent to the agent"                                 |
+| An auto page: the send failed            | "Not sent. Send sends it."                          |
 
 The rest does not change the chrome, by design:
 

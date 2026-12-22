@@ -38,6 +38,7 @@ import {
   type BoardEvent,
   boardEvent,
   boardText,
+  linkedSessions,
   parseBoard,
   patchBoard,
 } from "./board.ts";
@@ -830,11 +831,11 @@ they will show as having informed the pitch you then mark.
 Write a plan as a list. As its items land, call mark_progress with the
 numbers done and under way; the user sees them ticked off on the plan.
 
-A plan is one flat list. When the work is a larger project (several
-workstreams, sub-agents, pull requests, blockers), and always when you
-orchestrate children, keep a status board with set_status_board as well: its
-sections and items head your overview and show in a line on the user's
-dashboard. Link each item to its child session or pull request, and helm shows
+A plan is one flat list. When the work is a larger project (three or more
+workstreams, or sub-agents, pull requests and blockers over many turns), keep
+a status board with set_status_board instead: its sections and items head your
+overview and show in a line on the user's dashboard. Do not also keep a marked
+plan of the same items. Link each item to its child session or pull request, and helm shows
 their live state beside yours. Update it at each milestone (a child started or
 reported, a PR merged, a blocker found or cleared) with \`updates\`, not on
 every step, and clear it when the project is done.
@@ -3963,29 +3964,70 @@ export class Bus {
     const caller = this.#caller(callerId);
     const fold = this.#port.overview(caller.id).board;
     const current = fold.board();
+    const given = (key: string) => args[key] !== undefined;
     let native: BoardEvent;
+    let touched: string[] = [];
     try {
       if (args.clear === true) {
+        const other = [
+          "title",
+          "sections",
+          "updates",
+          "state",
+          "blockers",
+          "next",
+        ]
+          .filter(given);
+        if (other.length > 0) {
+          throw new BoardError(
+            `clear takes nothing else; ${other.join(", ")} would be lost.`,
+          );
+        }
         if (!current) return "There is no board to clear.";
         native = { board: null, op: "clear" };
-      } else if (args.sections !== undefined) {
+      } else if (given("sections")) {
+        if (given("updates")) {
+          throw new BoardError(
+            "Give sections to set the whole board, or updates to change it: " +
+              "not both.",
+          );
+        }
         native = { board: parseBoard(args), op: "set" };
       } else {
+        if (given("title")) {
+          throw new BoardError(
+            "title is set with sections, the whole board; a patch keeps it.",
+          );
+        }
         if (!current) {
           throw new BoardError(
             "You have no board yet: set it whole with title and sections.",
           );
         }
         if (
-          args.updates === undefined && args.state === undefined &&
-          args.blockers === undefined && args.next === undefined
+          !given("updates") && !given("state") && !given("blockers") &&
+          !given("next")
         ) {
           throw new BoardError(
             "Give sections to set the board, or updates, state, blockers " +
               "or next to change it.",
           );
         }
-        native = { board: patchBoard(current, args), op: "patch" };
+        const patched = patchBoard(current, args);
+        native = { board: patched.board, op: "patch" };
+        touched = patched.touched;
+      }
+      if (native.board) {
+        const before = new Set(current ? linkedSessions(current) : []);
+        const unknown = linkedSessions(native.board).filter((id) =>
+          !before.has(id) && !this.#port.store.session(id)
+        );
+        if (unknown.length > 0) {
+          throw new BoardError(
+            `helm has no session ${unknown.join(", ")}: link a session by ` +
+              "the id spawn_session or list_sessions gave.",
+          );
+        }
       }
     } catch (error) {
       if (error instanceof BoardError) throw new BusError(error.message);
@@ -3999,9 +4041,11 @@ export class Bus {
     }
     this.#port.append([[caller.id, boardEvent(native)]]);
     if (!native.board) return "Board cleared.";
-    return "Board " + (native.op === "patch" ? "updated" : "set") +
-      ". The user sees it at the top of your overview. Items, by id:\n" +
-      boardText(native.board);
+    if (native.op === "patch") {
+      return `Board updated: ${boardText(native.board, touched)}`;
+    }
+    return "Board set. The user sees it at the top of your overview. " +
+      "Items, by id:\n" + boardText(native.board);
   }
 
   /**

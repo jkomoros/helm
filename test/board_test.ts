@@ -98,7 +98,7 @@ Deno.test("parseBoard: ids from text, defaults, refs and bounds", () => {
 
 Deno.test("patchBoard: changes items by id and names the ids it knows", () => {
   const board = parseBoard(sample);
-  const next = patchBoard(board, {
+  const { board: next, touched } = patchBoard(board, {
     updates: [{
       item: "api",
       state: "done",
@@ -114,8 +114,32 @@ Deno.test("patchBoard: changes items by id and names the ids it knows", () => {
   assertEquals(api.pr, "acme/app#13");
   assertEquals(next.blockers, undefined);
   assertEquals(next.state, "Docs left");
+  assertEquals(touched, ["api"]);
   // The original is untouched.
   assertEquals(board.sections[0].items[1].state, "doing");
+  // A new id with a section and text is added; remove takes one off; the
+  // text of one changes; a list sent as JSON text is read as the list.
+  const grown = patchBoard(board, {
+    updates: JSON.stringify([
+      { item: "ios", section: "Clients", text: "iOS client", state: "doing" },
+      { item: "schema-change", remove: true },
+      { item: "api", text: "Public API" },
+    ]),
+  }).board;
+  assertEquals(grown.sections.map((each) => each.title), [
+    "Backend",
+    "Docs",
+    "Clients",
+  ]);
+  assertEquals(grown.sections[2].items[0].id, "ios");
+  assertEquals(grown.sections[0].items.map((each) => each.text), [
+    "Public API",
+  ]);
+  assertEquals(
+    parseBoard({ ...sample, sections: JSON.stringify(sample.sections) })
+      .sections.length,
+    2,
+  );
   assertThrows(
     () => patchBoard(board, { updates: [{ item: "nope", state: "done" }] }),
     BoardError,
@@ -149,6 +173,22 @@ Deno.test("conflictOf: the live state disagreeing with the agent's", () => {
     null,
   );
   assertEquals(conflictOf("doing", undefined), null);
+  // A child that finished and reported since the board was last ticked.
+  const reported = {
+    session: {
+      title: "c",
+      status: "idle" as const,
+      reportAt: "2026-12-02T00:00:00.000Z",
+    },
+  };
+  assertEquals(
+    conflictOf("doing", reported, "2026-12-01T00:00:00.000Z"),
+    "its session reported since",
+  );
+  assertEquals(
+    conflictOf("doing", reported, "2026-12-03T00:00:00.000Z"),
+    null,
+  );
 });
 
 const event = (seq: number, native: unknown): EventRecord => ({
@@ -292,6 +332,17 @@ Deno.test("set_status_board: set, patch, live child, row glance, clear", async (
     updates: [{ item: "part", state: "done" }],
   });
   assertEquals(kinds(), before);
+
+  const mixed = await r.driver.tool(id, "set_status_board", {
+    title: "Renamed",
+    updates: [{ item: "part", state: "done" }],
+  });
+  assertEquals(mixed.isError, true);
+  const unknown = await r.driver.tool(id, "set_status_board", {
+    updates: [{ item: "part", session: "no-such-session" }],
+  });
+  assertEquals(unknown.isError, true);
+  assertStringIncludes(unknown.text, "no session no-such-session");
 
   const cleared = await r.driver.tool(id, "set_status_board", { clear: true });
   assertEquals(cleared.isError, false, cleared.text);

@@ -187,7 +187,7 @@ function sectionRow(
   open: Set<string>,
   toggle: (key: string) => void,
 ): TemplateResult {
-  const key = `board:${index}:${section.title}`;
+  const key = `board:${section.title}`;
   const shown = openByDefault(section) !== open.has(key);
   const { counts } = section;
   return html`
@@ -217,10 +217,12 @@ export function boardSection(
   board: OverviewBoard,
   open: Set<string>,
   toggle: (key: string) => void,
+  /** The session is archived: its board is final, not stale. */
+  archived = false,
   now = Date.now(),
 ): TemplateResult {
   const { counts } = board;
-  const stale = board.turnsAgo >= STALE_TURNS;
+  const stale = !archived && board.turnsAgo >= STALE_TURNS;
   const facts = [
     `${doneOf(counts)} done`,
     ...(counts.doing > 0 ? [`${counts.doing} doing`] : []),
@@ -236,7 +238,7 @@ export function boardSection(
           ? `The agent has ended ${board.turnsAgo} turns since it last updated this board`
           : "When the agent last updated this board"}">${stale
           ? `${board.turnsAgo} turns old`
-          : `updated ${ago(board.at, now)}`}</span>
+          : `${archived ? "final" : "updated"} ${ago(board.at, now)}`}</span>
       </header>
       ${board.state ? html`<p class="board-state">${board.state}</p>` : nothing}
       ${bar(counts)}

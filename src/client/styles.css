@@ -7920,7 +7920,7 @@ button.plain.fam-more {
 }
 
 .board-bar .seg.waiting {
-  background: var(--waiting);
+  background: var(--muted);
 }
 
 .board-bar .seg.blocked {
@@ -7928,7 +7928,7 @@ button.plain.fam-more {
 }
 
 .board-bar .seg.todo {
-  background: var(--line);
+  background: color-mix(in srgb, var(--muted) 30%, var(--line));
 }
 
 .board-blockers {
@@ -8055,7 +8055,7 @@ button.plain.fam-more {
 }
 
 .board-item.waiting .plan-mark {
-  color: var(--waiting);
+  color: var(--muted);
 }
 
 .board-item.todo .plan-mark {

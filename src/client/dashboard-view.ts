@@ -118,15 +118,17 @@ export function workingLine(session: SessionRecord): string {
 }
 
 /**
- * Sessions keeping a status board, not archived: those with blocked items
- * first, then the most lately updated.
+ * Sessions keeping a status board with work left, not archived: those with
+ * blocked items first, then the most lately updated. A board all done is
+ * history, whether or not its agent cleared it.
  */
 export function boardSessions(
   sessions: Iterable<SessionRecord>,
 ): SessionRecord[] {
-  return [...sessions].filter((session) =>
-    !session.archived && session.phase?.board
-  ).sort((a, b) =>
+  return [...sessions].filter((session) => {
+    const board = session.phase?.board;
+    return !session.archived && !!board && board.done < board.total;
+  }).sort((a, b) =>
     Number(b.phase!.board!.blocked > 0) - Number(a.phase!.board!.blocked > 0) ||
     b.phase!.board!.at.localeCompare(a.phase!.board!.at)
   );
@@ -272,9 +274,7 @@ function boardRow(session: SessionRecord, now: number): TemplateResult {
   return html`
     <li>
       <a class="dash-row" href="#/s/${session.id}">
-        <span class="dot ${board.blocked > 0
-          ? "error"
-          : session.status}"></span>
+        <span class="dot ${session.status}"></span>
         <span class="dash-row-body">
           <span class="dash-row-title">${session.title}</span>
           <span class="dash-row-line" title="${boardLine(board)}">${boardLine(

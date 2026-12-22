@@ -2514,7 +2514,12 @@ export function overviewView(given: OverviewContext): TemplateResult {
         ),
       )}
       ${overview.board && !question
-        ? boardSection(overview.board, context.open, context.toggle)
+        ? boardSection(
+          overview.board,
+          context.open,
+          context.toggle,
+          context.session.archived,
+        )
         : nothing}
       ${waitSection(context)}
       ${layout.sections.filter((each) => !bottom.has(each)).map((each) =>

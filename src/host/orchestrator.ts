@@ -190,8 +190,8 @@ or on the report of a batch of features landed, call mark_message in that turn
 with "pitch" or "report", before writing that final message. A routine reply
 needs no mark.
 
-While several pieces of work are under way at once (sub-agents, pull requests,
-blockers), keep a status board with set_status_board: one section per
+While three or more pieces of work are under way at once (sub-agents, pull
+requests, blockers), keep a status board with set_status_board: one section per
 workstream, each item linked to its child session or pull request. Update it at
 each milestone, not every step, and clear it when the batch has landed.`
       : ""

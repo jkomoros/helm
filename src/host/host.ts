@@ -364,6 +364,7 @@ import {
   goalToldEvent,
 } from "./goal.ts";
 import type { BoardLookup } from "./board.ts";
+import type { PullSummary } from "./types.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -5174,7 +5175,8 @@ export class AgentHost implements HostApi {
       session: (id) => {
         const linked = this.#store.session(id);
         if (!linked) return { title: id, status: "gone" };
-        const report = this.#overviewOf(id).report?.native.text;
+        const logged = this.#overviewOf(id).report;
+        const report = logged?.native.text;
         const first = report?.split("\n").find((each) => each.trim())?.trim();
         return {
           title: linked.title,
@@ -5182,12 +5184,13 @@ export class AgentHost implements HostApi {
           ...(first
             ? { report: first.length > 140 ? `${first.slice(0, 139)}…` : first }
             : {}),
+          ...(logged ? { reportAt: logged.ts } : {}),
         };
       },
       pull: (ref) => {
         const match = ref.match(/^(.+)#(\d+)$/);
         if (!match) return null;
-        const pull = this.#pulls.known(match[1], Number(match[2]));
+        const pull = this.#knownPull(match[1], Number(match[2]));
         return pull
           ? {
             state: pull.state,
@@ -5198,6 +5201,26 @@ export class AgentHost implements HostApi {
           : null;
       },
     };
+  }
+
+  /**
+   * The newest summary of a pull request helm already holds: from a details
+   * lookup, else from a family landing.
+   */
+  #knownPull(repo: string, number: number): PullSummary | null {
+    const known = this.#pulls.known(repo, number);
+    if (known) return known;
+    let best: { at: number; pull: PullSummary } | null = null;
+    for (const { at, landing } of this.#landing.values()) {
+      for (const member of landing.members) {
+        const pull = member.pulls.find((each) =>
+          each.number === number &&
+          each.repo.toLowerCase() === repo.toLowerCase()
+        );
+        if (pull && (!best || at > best.at)) best = { at, pull };
+      }
+    }
+    return best?.pull ?? null;
   }
 
   /** Where a session a mark proposed got to, for the mark's card. */

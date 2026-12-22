@@ -1759,6 +1759,8 @@ export interface BoardLiveSession {
   status: SessionStatus | "archived" | "gone";
   /** Its newest report, in a line. */
   report?: string;
+  /** When it sent that report (ISO). */
+  reportAt?: string;
 }
 
 /** What helm already knows of a board item's linked pull request. */

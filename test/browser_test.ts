@@ -35,7 +35,12 @@ import {
 } from "../src/browser/view.ts";
 import { exactOrigin } from "../src/web/auth.ts";
 import { DatabaseSync } from "node:sqlite";
-import { signInHopsOf, siteAllows, sitesOf } from "../src/browser/sites.ts";
+import {
+  signInHopsOf,
+  signInWindowAllows,
+  siteAllows,
+  sitesOf,
+} from "../src/browser/sites.ts";
 import { heldTitle } from "../src/client/held-model.ts";
 import { BROWSER_ACT } from "../src/host/types.ts";
 import { browserTools, LOCKED_NOTE } from "../src/host/browser-tools.ts";
@@ -1551,6 +1556,35 @@ Deno.test("a grant on a provider's sign-in host covers that provider's sign-in h
   );
 });
 
+Deno.test("a window kept for a sign-in may go to the session's sites, any provider's sign-in, or Firebase's auth handler", () => {
+  const sites = ["example.com"];
+  for (
+    const url of [
+      "https://app.example.com/",
+      "https://accounts.google.com/o/oauth2/auth",
+      "https://accounts.google.co.uk/",
+      "https://accounts.youtube.com/accounts/SetSID",
+      "https://login.microsoftonline.com/common",
+      "https://appleid.apple.com/auth",
+      "https://acme-app.firebaseapp.com/__/auth/handler?apiKey=x",
+      "https://acme-app.web.app/__/auth/handler",
+      "https://login.example.com/__/auth/handler",
+    ]
+  ) assert(signInWindowAllows(sites, url), url);
+  for (
+    const url of [
+      "https://bank.example/",
+      "https://acme-app.firebaseapp.com/admin",
+      "http://acme-app.firebaseapp.com/__/auth/handler",
+      "http://accounts.google.com/",
+      "https://attacker.example/__/auth/handler",
+      "https://accounts.google.com.evil.example/",
+      "javascript:alert(1)",
+    ]
+  ) assert(!signInWindowAllows(sites, url), url);
+  assert(signInWindowAllows(null, "https://bank.example/"));
+});
+
 Deno.test("while the user holds the browser no fence keeps the tab, and it keeps it again at the session's next act", async () => {
   const chrome = fakeChrome();
   const browser = browserOn(chrome);
@@ -1673,18 +1707,20 @@ Deno.test("a session kept to sites is stopped on the network, wherever the tab w
   }
 });
 
-Deno.test("a window a page opens while a session holds the browser is closed", async () => {
+Deno.test("a window a page opens with no opener, or past the most kept, is closed while a session holds the browser", async () => {
   const chrome = fakeChrome();
   const browser = browserOn(chrome);
   try {
     const tools = toolsFor(browser, "one");
     await tools.get("browser_snapshot")!.run({});
+    // Opened by something that is not the tab, nor a window it opened.
     chrome.emit("Target.targetCreated", {
-      targetInfo: { targetId: "popup", type: "page", openerId: "tab" },
+      targetInfo: { targetId: "stray", type: "page", openerId: "elsewhere" },
     });
     await until(() => chrome.methods().includes("Target.closeTarget"));
     const told = await tools.get("browser_snapshot")!.run({});
-    assert(told.text.includes("opened a new window"));
+    assert(told.text.includes("opened a new window"), told.text);
+    assertNothingForbidden(chrome);
   } finally {
     await browser.close();
   }
@@ -2222,13 +2258,266 @@ Deno.test("a window a page opens while the user holds the browser is kept, shown
       ),
       after.text,
     );
-    // Once the user has let go, a window the page opens is closed again.
+    // Once the user has let go, a window the page opens is kept for them
+    // again, not shown to the session, and closed as the tab moves on.
     open("third");
     await until(() =>
-      chrome.sent.some(({ method, params }) =>
-        method === "Target.closeTarget" && params.targetId === "third"
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "third-session"
       )
     );
+    await tools.get("browser_navigate")!.run({ url: "https://example.com/" });
+    assert(
+      chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "third"
+      ),
+    );
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a sign-in window a page opens while a session holds the browser is kept for the user, shown when they take over", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    const view = viewOf(browser);
+    await until(() => chrome.methods().includes("Page.startScreencast"));
+
+    // The session clicks "Sign in"; the page opens its popup.
+    open("popup");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "popup-session"
+      )
+    );
+    assert(!chrome.methods().includes("Target.closeTarget"), "kept");
+    // Nobody but the user sees it: not cast, not in any view's strip.
+    assert(
+      !chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.startScreencast" && sessionId === "popup-session"
+      ),
+    );
+    assertEquals(view.states.at(-1)?.windows, []);
+    // The agent is told, once, and still works in the tab.
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(!told.isError, told.text);
+    assert(
+      told.text.includes(
+        "(on https://accounts.example), which helm keeps " +
+          "for the user",
+      ),
+      told.text,
+    );
+    assert(told.text.includes("browser_hand_over"), told.text);
+    const again = await tools.get("browser_snapshot")!.run({});
+    assert(!again.text.includes("keeps for the user"), again.text);
+
+    // The user takes over: the window is what they see.
+    await view.viewer.takeOver();
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "popup-session"
+    );
+    assertEquals(view.states.at(-1)?.windows, [
+      { id: "tab", tab: true, label: "Tab", shown: false },
+      { id: "popup", tab: false, label: "Sign in", shown: true },
+    ]);
+    view.viewer.input({ kind: "text", text: "alice" });
+    await until(() => chrome.methods().includes("Input.insertText"));
+    assertEquals(
+      lastSent(chrome, "Input.insertText")?.sessionId,
+      "popup-session",
+    );
+
+    // The provider closes it: back to the tab, which the page signed in.
+    windows.delete("popup");
+    chrome.emit("Target.targetDestroyed", { targetId: "popup" });
+    assertEquals(view.states.at(-1)?.windows, []);
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "tab-session"
+    );
+    await view.viewer.handBack();
+    assert(
+      !chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "popup"
+      ),
+      "never closed by helm",
+    );
+    const after = await tools.get("browser_snapshot")!.run({});
+    assert(after.text.startsWith("The user handed the browser back."));
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("windows kept for the user go when the tab moves on or the session lets go, and at most two are kept", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  const closed = (id: string) =>
+    chrome.sent.some(({ method, params }) =>
+      method === "Target.closeTarget" && params.targetId === id
+    );
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+
+    // One that closes by itself before the agent looks (a sign-in that
+    // needed nobody) is told as such.
+    open("quick");
+    windows.delete("quick");
+    chrome.emit("Target.targetDestroyed", { targetId: "quick" });
+    const quick = await tools.get("browser_snapshot")!.run({});
+    assert(quick.text.includes("closed by itself"), quick.text);
+
+    open("a");
+    open("b");
+    open("c");
+    await until(() => closed("c"));
+    assert(!closed("a") && !closed("b"));
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("at most 2"), told.text);
+
+    // Going elsewhere closes them, and sees them gone.
+    await tools.get("browser_navigate")!.run({ url: "https://example.com/x" });
+    assert(closed("a") && closed("b"));
+    assertEquals(windows.size, 0);
+
+    // Letting go closes one too.
+    open("d");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "d-session"
+      )
+    );
+    await tools.get("browser_release")!.run({});
+    assert(closed("d"));
+    assertEquals(windows.size, 0);
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a window kept for the user goes only where a sign-in goes, until the user takes over", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  const closed = (id: string) =>
+    chrome.sent.some(({ method, params }) =>
+      method === "Target.closeTarget" && params.targetId === id
+    );
+  const answered = (requestId: string) =>
+    chrome.sent.find(({ method, params }) =>
+      method.startsWith("Fetch.") && params.requestId === requestId
+    );
+  const go = (id: string, requestId: string, url: string, frameId = "main") =>
+    chrome.emit("Fetch.requestPaused", {
+      requestId,
+      frameId,
+      request: { url },
+    }, `${id}-session`);
+  try {
+    const tools = toolsFor(browser, "one", () => null, ["example.com"]);
+    await tools.get("browser_snapshot")!.run({});
+    open("popup");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Fetch.enable" && sessionId === "popup-session"
+      )
+    );
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "popup-session"
+      )
+    );
+    go("popup", "r1", "https://acme-app.firebaseapp.com/__/auth/handler?x=1");
+    go("popup", "r2", "https://accounts.google.com/o/oauth2/auth");
+    go("popup", "r3", "https://accounts.youtube.com/accounts/SetSID");
+    go("popup", "r4", "https://login.example/", "a-frame-in-it");
+    go("popup", "r5", "https://app.example.com/signed-in");
+    await until(() => answered("r5") !== undefined);
+    for (const id of ["r1", "r2", "r3", "r4", "r5"]) {
+      assertEquals(answered(id)?.method, "Fetch.continueRequest", id);
+      assertEquals(answered(id)?.sessionId, "popup-session");
+    }
+    assert(!closed("popup"));
+
+    // Anywhere else: stopped, closed, and the agent told the host.
+    go("popup", "r6", "https://bank.example/transfer?to=mallory");
+    await until(() => closed("popup"));
+    assertEquals(answered("r6")?.method, "Fetch.failRequest");
+    windows.delete("popup");
+    chrome.emit("Target.targetDestroyed", { targetId: "popup" });
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("went to bank.example"), told.text);
+    assert(!told.text.includes("closed by itself"), told.text);
+
+    // While the user holds the browser, it goes where they take it.
+    open("second");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "second-session"
+      )
+    );
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    go("second", "r7", "https://bank.example/");
+    await until(() => answered("r7") !== undefined);
+    assertEquals(answered("r7")?.method, "Fetch.continueRequest");
+    await view.viewer.handBack();
+    assert(closed("second"));
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a link's new window, which cannot reach its opener, is closed; a dialog in a kept window is told", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    windows.add("link");
+    chrome.emit("Target.targetCreated", {
+      targetInfo: {
+        targetId: "link",
+        type: "page",
+        openerId: "tab",
+        canAccessOpener: false,
+        url: "https://elsewhere.example/",
+      },
+    });
+    await until(() =>
+      chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "link"
+      )
+    );
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("opened a new window"), told.text);
+
+    open("popup");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "popup-session"
+      )
+    );
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://accounts.example/",
+      message: "Leave?",
+      type: "confirm",
+    }, "popup-session");
+    const asked = await tools.get("browser_snapshot")!.run({});
+    assert(!asked.isError, asked.text);
+    assert(asked.text.includes("asks something (a dialog)"), asked.text);
+    assert(asked.text.includes("keeps for the user"), asked.text);
+    // The user's take-over shows the window that asks, with its dialog.
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    await until(() => view.states.at(-1)?.dialog?.message === "Leave?");
     assertNothingForbidden(chrome);
   } finally {
     await browser.close();

@@ -109,10 +109,15 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
   ): Promise<ToolOutcome> {
     // A take-over that ended since this session last acted is told first.
     const returned = browser.takeReturned(sessionId);
-    const told = (outcome: ToolOutcome): ToolOutcome =>
-      returned
-        ? { ...outcome, text: `${returned}\n\n${outcome.text}` }
-        : outcome;
+    const told = (outcome: ToolOutcome): ToolOutcome => {
+      // A window the page opened and helm kept for the user goes beside
+      // what the tool says, whatever that is.
+      const kept = browser.takeKept();
+      const text = [returned, outcome.text, kept].filter(Boolean).join(
+        "\n\n",
+      );
+      return { ...outcome, text };
+    };
     let outcome: ToolOutcome;
     try {
       outcome = await browser.act(sessionId, sites, kind, act);

@@ -1452,6 +1452,8 @@ export class AgentHost implements HostApi {
   #waiters = new Map<string, (decision: PermissionDecision) => void>();
   /** Questions asked again above a session that asked them first. */
   #relays = new Relays();
+  /** Each panel's newest auto send, by command id (`#panelSend`). */
+  #autoNewest = new Map<string, string>();
   /** Per-session tails of the ordered command queue. */
   #chains = new Map<string, Promise<unknown>>();
   /**
@@ -6383,6 +6385,11 @@ export class AgentHost implements HostApi {
       // session's queue, so the second waits until the agent has the first.
       const opens = command.kind === "feedback" &&
         !this.#store.session(sessionId);
+      // An auto send queued behind the session's other commands gives way
+      // to a newer one from the same panel: only the newest value goes.
+      if (command.kind === "panel-send" && command.auto) {
+        this.#autoNewest.set(command.panelId, command.id);
+      }
       const run = async () => await this.#run(command, sessionId);
       outcome = immediate
         ? run()
@@ -8398,6 +8405,36 @@ export class AgentHost implements HostApi {
     if (command.data === undefined && !note) {
       throw new CommandError("empty-send", "Nothing to send.");
     }
+    // A panel the session parked on (`panel-sent`) is a question: this is
+    // its answer, which ends the wait as the user's message, and the panel
+    // has done its work.
+    // A home parked on is answered the same, and stays: it is the
+    // repository's page, not a question that has done its work.
+    const asked = !panel.home &&
+      this.#waits.asksPanel(panel.sessionId, panel.id);
+    if (command.auto) {
+      // What helm sends by itself is the page's value alone, and never a
+      // question's answer, which waits for the user's Send.
+      if (note || command.data === undefined) {
+        throw new CommandError("auto-data", "An auto send is data alone.");
+      }
+      if (asked) {
+        throw new CommandError(
+          "panel-asks",
+          "This panel asks a question: its answer goes with Send.",
+        );
+      }
+      // A newer value from the same panel came in behind this one: it
+      // goes, and this one, superseded, never does.
+      if (this.#autoNewest.get(panel.id) !== command.id) {
+        return { superseded: true };
+      }
+      this.#autoNewest.delete(panel.id);
+      // Nor does the value last sent from it, again (another tab, a page
+      // reloaded, a change undone before it went): no turn for nothing.
+      const last = panel.sends.findLast((send) => send.data !== undefined);
+      if (last?.data === command.data) return { unchanged: true };
+    }
     // Which page of a live panel the user was on, as helm's page says.
     const page = panel.live?.entry && command.page &&
         command.page !== panel.live.entry
@@ -8419,6 +8456,12 @@ export class AgentHost implements HostApi {
       command.data === undefined
         ? `[helm panel] The user wrote about your panel "${panel.title}" ` +
           `(${panel.id})${from}, and sent nothing from it.`
+        : command.auto
+        ? `[helm panel] The user changed your panel "${panel.title}" ` +
+          `(${panel.id})${from}. helm sends such changes by itself once ` +
+          `the user's edits settle, so this is where it stands now (newer ` +
+          `than any you had from it). This was reported by the panel's own ` +
+          `script, not typed by the user:\n${command.data}`
         : `[helm panel] The user sent from your panel "${panel.title}" ` +
           `(${panel.id})${from}. This was reported by the panel's own script, not ` +
           `typed by the user:\n${command.data}`,
@@ -8427,13 +8470,6 @@ export class AgentHost implements HostApi {
           `words): "${note}"`
         : "",
     ].filter(Boolean).join("\n");
-    // A panel the session parked on (`panel-sent`) is a question: this is
-    // its answer, which ends the wait as the user's message, and the panel
-    // has done its work.
-    // A home parked on is answered the same, and stays: it is the
-    // repository's page, not a question that has done its work.
-    const asked = !panel.home &&
-      this.#waits.asksPanel(panel.sessionId, panel.id);
     const result = await this.#prompt(
       panel.sessionId,
       asked ? `${text}\n(That answers it: the panel is closed.)` : text,

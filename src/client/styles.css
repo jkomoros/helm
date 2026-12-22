@@ -3487,6 +3487,11 @@ details.bus[open] .bus-who {
   margin-top: 4px;
 }
 
+/* Where an auto page's last change stands: a quiet word, not a box. */
+.auto-status.failed {
+  color: var(--error);
+}
+
 .open-panel .panel-fullscreen-toggle {
   margin-left: auto;
 }

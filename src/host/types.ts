@@ -2974,6 +2974,12 @@ export interface PanelSendCommand extends CommandBase {
   note?: string;
   /** The page of a live panel the frame showed, when not its entry page. */
   page?: string;
+  /**
+   * Sent by helm by itself, once the user's edits in a page that sends by
+   * itself settled (docs/agent-panels.md, "Edits that send themselves"):
+   * data alone, never words, and never a question's answer.
+   */
+  auto?: boolean;
 }
 
 /** The human closes an open panel. */

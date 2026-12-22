@@ -158,7 +158,7 @@ import {
 } from "./held-model.ts";
 import { fullScreenKey, needsView, panelDraft } from "./held-view.ts";
 import { scrollAround } from "./panel-autoscroll.ts";
-import { sheetOpenedKey } from "./panel-question.ts";
+import { questionPanel, sheetOpenedKey } from "./panel-question.ts";
 import {
   boardSessions,
   type DashboardNeed,
@@ -184,10 +184,13 @@ import {
 import { openPanelNote, panelState } from "./panel-view.ts";
 import { artifactsSection, artifactView, flash } from "./artifacts-view.ts";
 import {
+  autoState,
+  AutoWaits,
   parseShown,
   readOffer,
   type SendPlan,
   sendPlan,
+  type ShownOffer,
   takeOffer,
 } from "./panel-offer.ts";
 import {
@@ -933,12 +936,18 @@ export class HelmApp extends LitElement {
     // and what it gives to send.
     addEventListener("message", (event) => this.#panelMessage(event));
     this.#compact.addEventListener("change", () => this.requestUpdate());
-    addEventListener("pagehide", () => this.#saveView());
+    addEventListener("pagehide", () => {
+      this.#saveView();
+      this.#autoWaits.flush();
+    });
     document.addEventListener("visibilitychange", () => {
-      // A phone may drop a hidden page without another word.
-      if (document.visibilityState === "hidden") this.#saveView();
-      // Seen again: the open session is read, and its row says so.
-      else {
+      // A phone may drop a hidden page without another word: what an auto
+      // panel was about to send goes now.
+      if (document.visibilityState === "hidden") {
+        this.#saveView();
+        this.#autoWaits.flush();
+      } else {
+        // Seen again: the open session is read, and its row says so.
         this.requestUpdate();
         this.#checkPanels();
       }
@@ -2871,11 +2880,10 @@ export class HelmApp extends LitElement {
       const offer = readOffer(message, PANEL_DATA_MAX);
       if (offer === undefined) return;
       const key = panelDraft(id);
-      const kept = takeOffer(
-        parseShown(this.#drafts.get(key)),
-        offer,
-        Date.now(),
-      );
+      const before = parseShown(this.#drafts.get(key));
+      let kept = takeOffer(before, offer, Date.now());
+      if (kept !== null) kept = this.#autoTake(id, kept, before, message);
+      else this.#autoWaits.cancel(id);
       if (kept === null) this.#drafts.clear(key);
       else this.#drafts.set(key, kept);
       this.requestUpdate();
@@ -3007,6 +3015,9 @@ export class HelmApp extends LitElement {
    * not the new page's, so it is dropped.
    */
   #panelGo(panel: OpenPanel, stack: string[]): void {
+    // A change of the user's still waiting goes first, from the page it
+    // was made on.
+    if (this.#autoWaits.has(panel.id)) void this.#autoSend(panel.id);
     if (stack.length > 0) {
       this.#drafts.set(panelNav(panel.id), JSON.stringify(stack));
     } else this.#drafts.clear(panelNav(panel.id));
@@ -3016,6 +3027,97 @@ export class HelmApp extends LitElement {
 
   /** When the pointer went down on a panel's Send, and which panel's. */
   #sendPressed: { id: string; at: number } | null = null;
+
+  // Panels that send by themselves (docs/agent-panels.md, "Edits that send
+  // themselves"): the user's change waits AUTO_SETTLE_MS unchanged, then
+  // goes as one message; a newer change starts the wait again, so a run of
+  // drags is one message, and a value superseded before it went is never
+  // sent.
+
+  /** Each auto panel's wait for the user's change to settle. */
+  #autoWaits = new AutoWaits((id) => void this.#autoSend(id));
+  /** Auto panels with a send on its way. */
+  #autoSending = new Set<string>();
+
+  /**
+   * Where an auto page's offer leaves its sending, kept with it: the
+   * user's change waits to go; the agent's own, or one already sent, does
+   * not. Only an open panel that is not the session's question sends by
+   * itself; any other offer is kept as it came.
+   */
+  #autoTake(
+    id: string,
+    kept: string,
+    before: ShownOffer | null,
+    message: Record<string, unknown>,
+  ): string {
+    const shown = parseShown(kept)!;
+    const panel = this.#openPanel(id);
+    const session = panel && this.#sessions.get(panel.sessionId);
+    const asks = !panel || !session ||
+      questionPanel(session, this.#panels.get(session.id) ?? [])?.id === id;
+    let state = autoState(shown, before, {
+      user: message.user === true,
+      asks,
+      lastSent: panel?.sends.findLast((send) => send.data !== undefined)
+        ?.data,
+    });
+    // A wait or a send that a reload of helm's page cut off goes on.
+    if (
+      state === "waiting" ||
+      (state === "sending" && !this.#autoSending.has(id))
+    ) {
+      state = "waiting";
+      if (!this.#autoWaits.has(id) || before?.at !== shown.at) {
+        this.#autoWaits.wait(id);
+      }
+    } else this.#autoWaits.cancel(id);
+    if (state) shown.auto = state;
+    else delete shown.auto;
+    return JSON.stringify(shown);
+  }
+
+  /** Sends an auto panel's waiting value: one message to its agent. */
+  async #autoSend(id: string): Promise<void> {
+    this.#autoWaits.cancel(id);
+    const panel = this.#openPanel(id);
+    const key = panelDraft(id);
+    const shown = parseShown(this.#drafts.get(key));
+    if (!panel || shown?.auto !== "waiting" || shown.offer.data === undefined) {
+      return;
+    }
+    const data = shown.offer.data;
+    const mark = (state: ShownOffer["auto"]) => {
+      const now = parseShown(this.#drafts.get(key));
+      if (now?.offer.data !== data || now.auto === "waiting") return;
+      this.#drafts.set(key, JSON.stringify({ ...now, auto: state }));
+      this.requestUpdate();
+    };
+    this.#drafts.set(key, JSON.stringify({ ...shown, auto: "sending" }));
+    this.#autoSending.add(id);
+    this.requestUpdate();
+    // Read now, before a move to another page clears what was shown.
+    const page = currentPage(
+      panel,
+      navStack(this.#drafts.get(panelNav(panel.id))),
+    );
+    const receipt = await this.#command(
+      {
+        kind: "panel-send",
+        sessionId: panel.sessionId,
+        panelId: panel.id,
+        data,
+        auto: true,
+        ...(page !== undefined && page !== panel.live?.entry ? { page } : {}),
+      },
+      `auto:${id}`,
+      undefined,
+      // Not an answer of the user's: a quick pass does not hold it back.
+      true,
+    );
+    this.#autoSending.delete(id);
+    mark(receipt.status === "succeeded" ? "sent" : "failed");
+  }
 
   /** `sendPlan` for a panel, from what its card shows now. */
   #planSend(id: string, words: string | undefined): SendPlan {
@@ -8239,7 +8341,16 @@ export class HelmApp extends LitElement {
       const key = panelDraft(panel.id);
       const shown = parseShown(this.#drafts.get(key));
       if (shown && data !== undefined && shown.offer.data === data) {
-        this.#drafts.set(key, JSON.stringify({ ...shown, sent: true }));
+        // An auto value Send took along has gone: its wait ends.
+        if (shown.auto) this.#autoWaits.cancel(panel.id);
+        this.#drafts.set(
+          key,
+          JSON.stringify({
+            ...shown,
+            sent: true,
+            ...(shown.auto ? { auto: "sent" } : {}),
+          }),
+        );
       }
       this.#drafts.clear(openPanelNote(panel.id));
       if (box) box.value = "";

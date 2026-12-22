@@ -74,30 +74,38 @@ As with another machine (`docs/machines.md`):
   `src/browser/sites.ts`: Google, Microsoft, Apple; GitHub's stays on
   github.com), and the card lists them beside the sites, so the grant is widened
   only by what the user is shown.
-- **A window a page opens is kept for the user**, where no session can see or
-  act in it. A sign-in so often happens in a popup (Firebase's
+- **A sign-in window a page opens is kept for the user**, where no session can
+  see or act in it. A sign-in so often happens in a popup (Firebase's
   `signInWithPopup`, most "Sign in with Google" buttons) that closing it, as
   helm once did, left the page waiting on a sign-in that could never finish.
-  While a session holds the browser, a window opened by the tab or by a window
-  it opened (Chrome names an opener) is kept, attached, and shown to nobody, and
-  the session is told once to hand it to the user with `browser_hand_over`;
-  their take-over shows it first. A sign-in that needs nobody posts back and
-  closes by itself, and the session is told that too. It is kept until it
-  closes, the user's take-over ends, the session calls `browser_navigate` (the
-  tab leaves the page that opened it) or lets go of the browser. At most 2 are
-  kept; one past that, or one with no opener in the page, is closed. While the
-  user holds it, a window is theirs, and kept ("In the page"); every window but
+  While a session holds the browser, a window the tab (or a window it opened)
+  opened, and that can reach its opener, is kept, attached, and shown to nobody,
+  and the session is told once to hand it to the user with `browser_hand_over`;
+  their take-over shows it first (the one with a dialog open, if one has). A
+  sign-in that needs nobody posts back and closes by itself, and the session is
+  told that too. It is kept until it closes, the user's take-over ends, or the
+  session calls `browser_navigate` (the tab leaves the page that opened it) or
+  lets go of the browser. At most 2 are kept. A window that cannot reach its
+  opener is closed: a link's `target="_blank"` opens one so, and a sign-in
+  popup, which posts its result back to the page, never is. While the user holds
+  the browser, any window is theirs, and kept ("In the page"); every window but
   the tab is closed before a session acts again after a take-over.
 
-  Such a window is not kept to the session's sites: a sign-in's handler is on a
-  host of its own (a Firebase app's is `<project>.firebaseapp.com`, an Auth0
-  tenant's its own), which no list could name, and a popup that a fence stopped
-  half way is the hang this replaced. What the session gains is no more than a
-  frame of the page already gives it: a page it cannot read or act in, loaded
-  where the page sent it. Every tool still acts in the tab only. Keeping all
-  popups with an opener rather than a list of known sign-in hosts is deliberate:
-  a popup's first address is often `about:blank`, and the hosts a sign-in passes
-  through are the provider's.
+  Until the user takes it over, a kept window is kept on the network as the tab
+  is (`Fetch.enable`, attached as Chrome tells helm it opened), but to where a
+  sign-in goes (`signInWindowAllows` in `src/browser/sites.ts`): the session's
+  sites and the hops they bring, any known provider's sign-in host or hop, and
+  Firebase's auth handler (`https://<any host>/__/auth/`, a path Firebase
+  Hosting reserves wherever it serves, such as a project's
+  `<project>.firebaseapp.com`). Its own frame is judged; a frame inside it is
+  its page's. A window that would go anywhere else is stopped and closed, and
+  the session told the host, which it may ask the user for with
+  `browser_request`. A list of providers alone would not do: a sign-in's handler
+  is on a host of the site's own. Nor would no fence: a window loaded top-level
+  carries the user's cookies where a frame of the page does not
+  (`SameSite=Lax`), so an unfenced window would step around the sites. What a
+  window loads before Chrome reports it is beyond the fence; its first address
+  is the page's choice, and judged as helm attaches.
 - **A dialog a page opens is the user's to answer.** An agent's tool is told
   that a JavaScript dialog waits, and that the user can answer it in the Browser
   view, rather than waiting on it; no tool answers one.

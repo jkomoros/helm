@@ -151,3 +151,31 @@ export function siteAllows(
       hops.some((hop) => hopCovers(hop, host))
     );
 }
+
+/**
+ * Whether a window a page opened while a session holds the browser, kept for
+ * the user to sign in, may go to `url` before they take it over: one of
+ * `sites` or a hop they bring, any known provider's sign-in host or hop
+ * (`SIGN_IN_HOPS`), or Firebase's auth handler (`/__/auth/`, which Firebase
+ * Hosting reserves on every host it serves, including a project's own
+ * `<project>.firebaseapp.com`). Only https for the last two.
+ */
+export function signInWindowAllows(
+  sites: readonly string[] | null,
+  url: string,
+): boolean {
+  if (siteAllows(sites, url)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  return parsed.pathname.startsWith("/__/auth/") ||
+    SIGN_IN_HOPS.some(({ signIn, hops }) =>
+      signIn.some((each) => covers(each, host)) ||
+      hops.some((hop) => hopCovers(hop, host))
+    );
+}

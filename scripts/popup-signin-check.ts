@@ -55,6 +55,9 @@ const site = listen((url) => {
   return `<title>App</title>
     <button onclick="w = window.open('${providerAt}/auth?mode=${mode}',
       'auth', 'width=500,height=600')">Sign in</button>
+    <button onclick="window.open('http://[::1]:9/elsewhere', 'off',
+      'width=500,height=600')">Off site</button>
+    <a href="${providerAt}/auth?mode=user" target="_blank">Docs</a>
     <p id="s">signed out</p>
     <script>
       let w = null;
@@ -81,8 +84,9 @@ const tools = new Map(
     browser,
     sessionId: "one",
     refusal: () => null,
-    // Kept to the site alone: the provider's origin is not granted.
-    sites: () => ["127.0.0.1"],
+    // The site and its provider (as a grant of a Firebase app and its auth
+    // domain would be); [::1] stands for any other site.
+    sites: () => ["127.0.0.1", "localhost"],
     request: () => Promise.resolve({ text: "" }),
     titleOf: (id) => id,
   }).map((tool) => [tool.name, tool]),
@@ -132,6 +136,30 @@ try {
     `${clicked}\n${snapshot}`,
   );
 
+  // A link's new window cannot reach its opener: closed, as before.
+  await run("browser_navigate", { url: `${siteAt}/?mode=user` });
+  snapshot = await run("browser_snapshot");
+  const link = await run("browser_click", { ref: refOf(snapshot, "Docs") });
+  const afterLink = await run("browser_snapshot");
+  check(
+    `${link}\n${afterLink}`.includes("opened a new window, which was closed"),
+    "link: a target=_blank window is closed",
+    `${link}\n${afterLink}`,
+  );
+
+  // A popup that goes to a site neither granted nor a sign-in's.
+  snapshot = await run("browser_snapshot");
+  const off = await run("browser_click", { ref: refOf(snapshot, "Off site") });
+  const afterOff = await eventually(
+    async () => `${off}\n${await run("browser_snapshot")}`,
+    "went to",
+  );
+  check(
+    afterOff.includes("went to [::1]:9"),
+    "off site: the popup is stopped and closed, and the agent told",
+    afterOff,
+  );
+
   // One that waits for the user.
   await run("browser_navigate", { url: `${siteAt}/?mode=user` });
   snapshot = await run("browser_snapshot");
@@ -143,6 +171,13 @@ try {
     `${told}\n${later}`,
   );
   check(later.includes("signed out"), "user: still signed out", later);
+  const started = Date.now();
+  await run("browser_screenshot");
+  const took = Date.now() - started;
+  check(
+    took < 4000,
+    `user: a screenshot of the tab under the kept popup takes ${took} ms`,
+  );
 
   const states: ViewState[] = [];
   const viewer = browser.open("alice@example.com", {

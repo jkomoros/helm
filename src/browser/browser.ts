@@ -23,7 +23,7 @@
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
 import { type Connection, Page, type SecretField } from "./page.ts";
-import { siteAllows } from "./sites.ts";
+import { signInWindowAllows, siteAllows } from "./sites.ts";
 import {
   type BrowserFrame,
   type BrowserInput,
@@ -176,6 +176,11 @@ interface Popup {
    * `null`, opened while the user held it.
    */
   owner: string | null;
+  /**
+   * The window's own frame, once a window kept for a session is kept to
+   * where a sign-in goes (`signInWindowAllows`) until the user takes over.
+   */
+  top: string | null;
   /** Attached, once it is. */
   page: Page | null;
   title: string;
@@ -526,7 +531,12 @@ export class Browser implements BrowserView {
       if (this.#unclean !== null && kind === "use") throw new BrowserUnclean();
       // The tab leaves the page that opened them: windows kept for the
       // user go with it.
-      if (kind === "navigate") await this.#closeKept();
+      if (kind === "navigate" && !await this.#closeKept()) {
+        throw new Error(
+          "A window the page opened would not close, so the browser did " +
+            "not go on: try again in a moment.",
+        );
+      }
       if (sites !== null && kind === "use") {
         const url = await page.url();
         if (url !== "about:blank" && !siteAllows(sites, url)) {
@@ -631,18 +641,17 @@ export class Browser implements BrowserView {
    * window), once: the tool that caused it tells the agent.
    */
   takeStopped(): string | null {
-    const notes = [this.#stopped, this.#keptNote()].filter((note) =>
-      note !== null
-    );
+    const stopped = this.#stopped;
     this.#stopped = null;
-    return notes.length > 0 ? notes.join("\n\n") : null;
+    return stopped;
   }
 
   /**
    * What the holder is told, once, of windows the page opened and helm kept
-   * for the user since it was last told.
+   * for the user since it was last told: beside what its tool says, never
+   * instead of it.
    */
-  #keptNote(): string | null {
+  takeKept(): string | null {
     if (!this.#keptTold) return null;
     this.#keptTold = false;
     const open = [...this.#popups.values()].filter((popup) =>
@@ -879,9 +888,11 @@ export class Browser implements BrowserView {
       // A window the page opened and helm kept for the user (a sign-in) is
       // what they took over for: shown first, as Chrome would have it.
       if (!had) {
-        const kept = [...this.#popups.values()].filter((popup) => popup.page)
-          .at(-1);
-        if (kept) await this.#showOn(kept.targetId);
+        const kept = [...this.#popups.values()].filter((popup) => popup.page);
+        const shown = kept.find((popup) =>
+          this.#dialogs.has(popup.page!.session)
+        ) ?? kept.at(-1);
+        if (shown) await this.#showOn(shown.targetId);
       }
       if (!had) {
         this.#changed();
@@ -1155,21 +1166,17 @@ export class Browser implements BrowserView {
   }
 
   /**
-   * A window a page opened: kept, since a sign-in often happens in one, and
-   * attached; shown to the user if they hold the browser, else kept for them
-   * until they take it over. Run in its turn. Nothing is sent to it that a
-   * page could tell from Chrome's own.
+   * A window a page opened while the user holds the browser: kept, since a
+   * sign-in often happens in one, attached, and shown to them. Run in its
+   * turn. Nothing is sent to it that a page could tell from Chrome's own.
    */
   async #adopt(launched: Launched, popup: Popup): Promise<void> {
     if (
       this.#launched !== launched ||
       this.#popups.get(popup.targetId) !== popup
     ) return;
-    const kept = this.#hold !== null ||
-      (popup.owner !== null && this.#holder === popup.owner &&
-        !this.#settling);
-    if (!kept) {
-      // Whoever it was kept for let go before its turn came: it goes too.
+    if (!this.#hold) {
+      // The hold ended before its turn came: its windows go with it.
       this.#popups.delete(popup.targetId);
       await launched.cdp.send("Target.closeTarget", {
         targetId: popup.targetId,
@@ -1190,17 +1197,94 @@ export class Browser implements BrowserView {
       // Not shown, but still closed at the hand-back.
       return;
     }
-    if (this.#hold) await this.#showOn(info.targetId);
+    await this.#showOn(info.targetId);
+  }
+
+  /**
+   * A window a page opened while a session holds the browser, kept for the
+   * user: attached at once, not in a turn (an act may be holding the turn),
+   * and kept to where a sign-in goes (`signInWindowAllows`) on Chrome's own
+   * network traffic, as the tab is kept to sites, until the user takes it
+   * over. One already somewhere else is closed. Shown to nobody unless the
+   * user took over meanwhile.
+   */
+  async #keepForUser(launched: Launched, popup: Popup): Promise<void> {
+    const mine = () =>
+      this.#launched === launched &&
+      this.#popups.get(popup.targetId) === popup;
+    try {
+      const { sessionId } = await launched.cdp.send("Target.attachToTarget", {
+        targetId: popup.targetId,
+        flatten: true,
+      });
+      const page = new Page(launched.cdp, String(sessionId));
+      const { frameTree } = await launched.cdp.send(
+        "Page.getFrameTree",
+        {},
+        page.session,
+      ) as { frameTree?: { frame?: { id?: string; url?: string } } };
+      popup.top = frameTree?.frame?.id ?? null;
+      await launched.cdp.send("Fetch.enable", {
+        patterns: [{ urlPattern: "*", resourceType: "Document" }],
+      }, page.session);
+      await launched.cdp.send("Page.enable", {}, page.session);
+      if (!mine()) return;
+      popup.page = page;
+      // Somewhere already before the fence was up: judged as it would be.
+      const url = frameTree?.frame?.url ?? "";
+      if (
+        !this.#hold && originOf(url) && !signInWindowAllows(this.#sites, url)
+      ) {
+        this.#keptOff(launched, popup, url);
+        return;
+      }
+    } catch {
+      // Not attached, so not kept to anywhere: closed.
+      if (mine() && !this.#hold) {
+        this.#popups.delete(popup.targetId);
+        launched.cdp.send("Target.closeTarget", { targetId: popup.targetId })
+          .catch(() => {});
+      }
+      return;
+    }
+    if (this.#hold) {
+      this.#turn(async () => {
+        if (this.#hold && mine()) await this.#showOn(popup.targetId);
+      }).catch(() => {});
+    }
+  }
+
+  /**
+   * A window kept for the user went where a sign-in does not: closed, and
+   * the holder told the host, which it may ask for.
+   */
+  #keptOff(launched: Launched, popup: Popup, url: string): void {
+    let host = url.slice(0, 80);
+    try {
+      host = new URL(url).host || host;
+    } catch { /* said as it is */ }
+    this.#keptTold = false;
+    this.#stopped = `The window the page opened went to ${host}, which is ` +
+      "not one of the sites the user lets this session use, nor a sign-in " +
+      "provider's, so it was closed. If that is where the site signs in, " +
+      `ask for ${host} with browser_request and try again.`;
+    launched.cdp.send("Target.closeTarget", { targetId: popup.targetId })
+      .catch(() => {});
   }
 
   /**
    * Closes windows kept for the user while a session held the browser, and
-   * sees them gone, if there are any and the user does not hold it.
+   * sees them gone, if there are any and the user does not hold it: false
+   * if one would not close.
    */
-  async #closeKept(): Promise<void> {
-    if (this.#hold || this.#popups.size === 0) return;
+  async #closeKept(): Promise<boolean> {
+    if (this.#hold || this.#popups.size === 0) return true;
     const closeWaitMs = this.#options.closeWaitMs ?? CLOSE_WAIT_MS;
-    await within(closeWaitMs + SETTLE_STEP_MS, this.#closeWindows(), false);
+    return await within(
+      closeWaitMs + SETTLE_STEP_MS,
+      this.#closeWindows(),
+      false,
+    );
   }
 
   /** A window closed, by itself or by helm. */
@@ -1228,6 +1312,35 @@ export class Browser implements BrowserView {
   }
 
   /**
+   * Where a window kept for the user would go, held by Chrome until helm
+   * says: anywhere while the user holds the browser; else, for its own
+   * frame, only where a sign-in goes. A frame inside it is its own page's.
+   */
+  #judgeKept(
+    launched: Launched,
+    params: Record<string, unknown>,
+    from: string,
+  ): void {
+    const popup = [...this.#popups.values()].find((each) =>
+      each.page?.session === from
+    );
+    const url = String((params.request as { url?: unknown })?.url ?? "");
+    const allowed = popup !== undefined &&
+      (this.#hold !== null ||
+        (popup.top !== null && params.frameId !== popup.top) ||
+        signInWindowAllows(this.#sites, url));
+    launched.cdp.send(
+      allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+      {
+        requestId: params.requestId,
+        ...(allowed ? {} : { errorReason: "BlockedByClient" }),
+      },
+      from,
+    ).catch(() => {});
+    if (!allowed && popup) this.#keptOff(launched, popup, url);
+  }
+
+  /**
    * Closes every window but the tab, and sees them gone: true once Chrome
    * lists none, false if it still does after `closeWaitMs` or cannot say.
    */
@@ -1244,6 +1357,10 @@ export class Browser implements BrowserView {
         target.type === "page" && !target.subtype && target.targetId !== tab
       ).map((target) => target.targetId);
     };
+    // Nothing kept for the user is left to tell the holder of.
+    this.#keptTold = false;
+    // What the last look still saw open: kept track of, since it is there.
+    let still: Set<string> | null = null;
     try {
       // Each look lists every window anew: one opened meanwhile is closed,
       // and seen gone, too.
@@ -1251,6 +1368,7 @@ export class Browser implements BrowserView {
       const until = this.#now() + (this.#options.closeWaitMs ?? CLOSE_WAIT_MS);
       for (;;) {
         const open = await others();
+        still = new Set(open);
         if (open.length === 0) return true;
         if (this.#now() >= until) return false;
         for (const targetId of open) {
@@ -1263,10 +1381,11 @@ export class Browser implements BrowserView {
     } catch {
       return false;
     } finally {
-      for (const popup of this.#popups.values()) {
+      for (const [targetId, popup] of this.#popups) {
+        if (still?.has(targetId)) continue;
         if (popup.page) this.#dialogs.delete(popup.page.session);
+        this.#popups.delete(targetId);
       }
-      this.#popups.clear();
       this.#shown = null;
     }
   }
@@ -1556,7 +1675,10 @@ export class Browser implements BrowserView {
         });
       }
       launched.cdp.on("Fetch.requestPaused", (params, from) => {
-        if (from !== page.session) return;
+        if (from !== page.session) {
+          if (from) this.#judgeKept(launched, params, from);
+          return;
+        }
         const url = String((params.request as { url?: unknown })?.url ?? "");
         // A frame inside the page (a sign-in widget, a captcha) is the
         // page's own business; where the tab itself goes is the holder's.
@@ -1598,6 +1720,10 @@ export class Browser implements BrowserView {
           url: String(params.url ?? ""),
         });
         for (const listener of this.#dialogListeners) listener(from);
+        if (!this.#hold && popup?.owner) {
+          this.#stopped = "A window helm keeps for the user asks something " +
+            "(a dialog): hand it to them with browser_hand_over.";
+        }
         // The holder is shown the window that asks, as Chrome would.
         if (this.#hold && from !== this.#shownPage()?.session) {
           const target = popup ? popup.targetId : null;
@@ -1616,7 +1742,10 @@ export class Browser implements BrowserView {
       // any other is closed (`docs/browser.md`, "A window a page opens").
       await launched.cdp.send("Target.setDiscoverTargets", { discover: true });
       launched.cdp.on("Target.targetCreated", (params) => {
-        const info = params.targetInfo as Target & { openerId?: string };
+        const info = params.targetInfo as Target & {
+          openerId?: string;
+          canAccessOpener?: boolean;
+        };
         if (
           info.type !== "page" || info.subtype ||
           info.targetId === this.#tabTarget ||
@@ -1625,6 +1754,7 @@ export class Browser implements BrowserView {
         const popup = (owner: string | null): Popup => ({
           targetId: info.targetId,
           owner,
+          top: null,
           page: null,
           title: info.title ?? "",
           url: info.url ?? "",
@@ -1636,8 +1766,12 @@ export class Browser implements BrowserView {
           return;
         }
         if (!info.openerId || this.#holder === null) return;
-        const fromPage = info.openerId === this.#tabTarget ||
-          this.#popups.has(info.openerId);
+        // A sign-in popup reports back to the page that opened it, so it
+        // can reach its opener; a link's new window (`target="_blank"`)
+        // cannot, and is closed.
+        const fromPage = info.canAccessOpener !== false &&
+          (info.openerId === this.#tabTarget ||
+            this.#popups.has(info.openerId));
         if (
           fromPage && !this.#settling &&
           this.#popups.size < KEPT_WINDOWS_MAX
@@ -1645,7 +1779,7 @@ export class Browser implements BrowserView {
           const kept = popup(this.#holder);
           this.#popups.set(info.targetId, kept);
           this.#keptTold = true;
-          this.#turn(() => this.#adopt(launched, kept)).catch(() => {});
+          this.#keepForUser(launched, kept).catch(() => {});
           return;
         }
         this.#stopped = "The page opened a new window, which was closed: " +

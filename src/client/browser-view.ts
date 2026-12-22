@@ -912,6 +912,17 @@ export class BrowserViewElement extends LitElement {
     `;
   }
 
+  /** The host the tab is on, for the user who holds it. */
+  #siteHere(): string | null {
+    const site = this.#holding() ? this.#hold?.site : null;
+    if (!site) return null;
+    try {
+      return new URL(site).host;
+    } catch {
+      return null;
+    }
+  }
+
   protected override render() {
     const holding = this.#holding();
     return html`
@@ -957,7 +968,7 @@ export class BrowserViewElement extends LitElement {
             autocapitalize="off"
             autocomplete="off"
             spellcheck="false"
-            placeholder="Go to an address"
+            placeholder="${this.#siteHere() ?? "Go to an address"}"
           >
         </form>
         <form

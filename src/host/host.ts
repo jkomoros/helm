@@ -219,7 +219,7 @@ const HOLD_END_TEXT: Record<Exclude<HoldEnd, "handed-back">, string> = {
   away: "the user's view went away",
   chrome: "Chrome stopped",
 };
-import { siteAllows, SITES_MAX } from "../browser/sites.ts";
+import { signInHopsOf, siteAllows, SITES_MAX } from "../browser/sites.ts";
 import { handOverAction } from "../shared/browser-hand-over.ts";
 import type { BrowserView } from "../browser/view.ts";
 import {
@@ -7733,7 +7733,14 @@ export class AgentHost implements HostApi {
         text: "The user already lets this session use the browser there.",
       });
     }
-    const input = { sites, why };
+    // What the sites bring beyond themselves is on the card, so the user
+    // answers for exactly what the grant covers.
+    const hops = signInHopsOf(sites);
+    const input = {
+      sites,
+      why,
+      ...(hops.length > 0 ? { signInHops: hops } : {}),
+    };
     const act = this.#store.createHeldAct({
       id: this.#newId(),
       sessionId,
@@ -7791,9 +7798,12 @@ export class AgentHost implements HostApi {
           ),
         );
         this.#updateSession(sessionId, {}, false);
+        const brought = granted ? signInHopsOf(granted) : [];
         resolve({
           text: "The user lets this session use the browser on " +
-            `${(granted ?? sites).join(", ")}. Start with browser_navigate.`,
+            `${(granted ?? sites).join(", ")}` +
+            (brought.length > 0 ? ` (with ${brought.join("; ")})` : "") +
+            ". Start with browser_navigate.",
         });
       });
       this.#heldChanged(sessionId);

@@ -295,6 +295,8 @@ export class Browser implements BrowserView {
   #listeners = new Set<() => void>();
   /** The sites the holder is kept to; `null` is every site. */
   #sites: readonly string[] | null = null;
+  /** Where each window's own frame last went, by its CDP session. */
+  #seen = new Map<string, string | null>();
   /** The tab whose navigations Chrome is holding for helm to judge. */
   #guarded: Page | null = null;
   /** The tab's own frame: only where it goes is judged, not what it embeds. */
@@ -663,6 +665,7 @@ export class Browser implements BrowserView {
         tainted: yours && hold.tainted,
         focus: yours ? hold.focus : null,
         secretEnded: yours ? hold.secretEnded : null,
+        site: yours ? this.#seenOn(this.#shownPage()) : null,
       },
     };
   }
@@ -708,6 +711,10 @@ export class Browser implements BrowserView {
         shown: this.#shown === popup.targetId,
       })),
     ];
+  }
+
+  #seenOn(page: Page | null): string | null {
+    return page ? this.#seen.get(page.session) ?? null : null;
   }
 
   #tellViews(): void {
@@ -1428,6 +1435,12 @@ export class Browser implements BrowserView {
         if (this.#retiring || on !== page) return;
         this.#lastFrame = frame;
         for (const view of this.#views) view.events.frame(frame);
+      });
+      launched.cdp.on("Page.frameNavigated", (params, from) => {
+        const frame = params.frame as { parentId?: string; url?: unknown };
+        if (!from || frame?.parentId) return;
+        this.#seen.set(from, originOf(String(frame.url ?? "")));
+        if (this.#hold) this.#tellViews();
       });
       launched.cdp.on("Fetch.requestPaused", (params, from) => {
         if (from !== page.session) return;

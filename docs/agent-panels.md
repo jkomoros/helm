@@ -105,8 +105,10 @@ what is true.
 Ready-made parts, so an agent builds a common panel in a few lines
 (`src/web/panel-kit.ts`, put in every panel's page after the bridge):
 
-- `<helm-rank name items='[...]'>`: put items in order, by dragging or with up
-  and down buttons (dragging does not work on a phone; the buttons do).
+- `<helm-rank name items='[...]' removable?>`: put items in order, by dragging
+  (a mouse, or a finger: see [A visual queue](#a-visual-queue)) or with up and
+  down buttons. Its items may show an image, a 3D model's still, the agent's
+  markup and meta text.
 - `<helm-choices name options='[{label, description, preview}]' multiple>`:
   option cards, one or several, each with an optional preview in the agent's own
   markup.
@@ -126,6 +128,72 @@ saved state comes back, wins over it.
 The question card stays helm's own drawing rather than becoming one of these:
 `AskUserQuestion` is the provider's tool, and its card already answers one at a
 time.
+
+### A visual queue
+
+`<helm-rank>` is enough for a queue the user keeps from their phone: what to
+print next, which fix first. Each item may carry, beside `id`, `label` and
+`description`:
+
+- `image`: a picture of the session's, by path, loaded as `helm.media` loads it
+  (lazily, as it scrolls into view).
+- `model`: a 3D model by path (any format `<helm-model>` draws; name it, or its
+  directory, in `files`). It is drawn once to a still, on one WebGL context
+  shared by every still and given up a moment after (`snapshot()` in
+  `vendor/helm-model@1/model.js`), so twenty models cost a phone one context,
+  briefly. A tap on the still opens a live viewer under the row, one at a time;
+  `up="z"` on the rank, or `up` on an item, turns it.
+- `preview`: the agent's own markup, as in `<helm-choices>`.
+- `meta`: short text beside the label, at the right (a duration, a filament
+  colour), under it on a narrow screen.
+
+`removable` adds a remove button to each row, with Undo for the last one. The
+value is the ids in order, without those removed, offered by `<helm-send>` as
+the user works.
+
+```html
+<helm-rank name="queue" removable up="z" items='[
+  {"id":"lid","label":"Lid","image":"renders/lid.png","meta":"1h 20m"},
+  {"id":"knob","label":"Knob","model":"out/knob.stl","meta":"35m"}]'></helm-rank>
+<helm-send label="Use this order"></helm-send>
+<script>
+helm.on("data", (d) => document.querySelector("helm-rank").items = d.items);
+</script>
+```
+
+Opened with `files: ["out"]`. To change the list, push `{"items": [...]}` with
+update_panel `data`: the page sets the rank's `items`, and the rank keeps what
+the user did. Until they move or remove anything, the agent's order is shown;
+after, theirs, with a new item put after the one it follows in the agent's list,
+an item the agent dropped gone, and one the user removed kept out while the
+agent still lists it (`src/web/rank-merge.ts`). A list that arrives during a
+drag waits for the drop. To put an order of the agent's over the user's, set the
+rank's `value` to the ids.
+
+**Dragging.** By pointer events, so a mouse, a pen and a finger alike. A mouse
+drags from anywhere on a row. A finger drags at once from the grip (`⋮⋮`, which
+takes no scroll), or from anywhere on a row after a long press (350 ms) without
+moving; a finger that moves first scrolls the page, as it would anywhere. While
+a drag is held near the edge of what is seen, the page scrolls: the panel's own,
+if it scrolls (full screen), else helm's page around the frame, which the frame
+asks for with a message of the kit's (`autoscroll`), answered with how far it
+went (`src/client/panel-autoscroll.ts`); helm scrolls only what holds that
+frame, a little at a time, and only while the frame's own edge is out of sight.
+The up and down buttons stay, for a keyboard and a screen reader, and keep the
+focus on the row moved.
+
+An inline panel's frame used to be its border (2px) shorter than its page, so
+the page scrolled within itself by those pixels, and on a phone that took the
+swipe that should have scrolled helm. The frame now adds its border.
+
+Seen by `scripts/panel-rank-check.ts`, in headless Chrome by real touch events
+at 382×678 and by mouse at 1100 wide, on the fake driver: a swipe on a row
+scrolls helm and moves nothing; a long press then a drag, and a drag from the
+grip, move a row; held at the screen's edge, a drag scrolls helm's page and
+carries the row to the end; images and a model's still show; Remove, Undo, a
+pushed list, and the live viewer. Not seen on a real iPhone: Safari is expected
+to behave the same (it honours `touch-action` and a cancelled `touchmove`), but
+was not driven.
 
 ## Step 5, as built
 

@@ -11,6 +11,8 @@
  * their `value`, and listen for `change`.
  */
 
+import { RANK_MERGE } from "./rank-merge.ts";
+
 const SCRIPT = String.raw`
 (() => {
   const kit = window.__helmKit;
@@ -40,7 +42,8 @@ const SCRIPT = String.raw`
       ? { id: raw, label: raw }
       : { id: String(raw.id ?? raw.label), label: String(raw.label ?? raw.id),
         description: raw.description, preview: raw.preview,
-        media: raw.media, model: raw.model, up: raw.up };
+        media: raw.media, model: raw.model, up: raw.up,
+        image: raw.image, meta: raw.meta };
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -103,77 +106,499 @@ const SCRIPT = String.raw`
     }
     changed() {
       const name = this.getAttribute("name");
-      if (name) kit.save(name, this.value);
+      if (name) kit.save(name, this.saved ? this.saved() : this.value);
       this.dispatchEvent(new Event("change", { bubbles: true }));
     }
   }
 
-  /** <helm-rank name="order" items='["a","b"]'>: put items in order. */
+  /**
+   * <helm-rank name="order" items='[...]' removable>: put items in order.
+   * By dragging: a mouse anywhere on a row, a finger on its grip at once or
+   * anywhere on it after a long press (so the page still scrolls under a
+   * finger), near the edge of what is seen scrolling it; or with the up and
+   * down buttons, which a keyboard reaches. An item may show an image, a
+   * still of a 3D model (one live viewer at a time, on a tap), the agent's
+   * markup, and short meta text. Its value is the ids in order, without
+   * those removed. A new list (the items property or attribute) keeps the
+   * user's order and removals (mergeRank), and waits for a drag to end.
+   */
+  ${RANK_MERGE}
+  const EDGE = 56;
+  const STEP_MAX = 18;
+  const edgeStep = (y, top, bottom) => {
+    const edge = Math.min(EDGE, (bottom - top) / 4);
+    const speed = (into) =>
+      Math.max(2, Math.round(STEP_MAX * Math.min(1, into / edge)));
+    if (y < top + edge) return -speed(top + edge - y);
+    if (y > bottom - edge) return speed(y - (bottom - edge));
+    return 0;
+  };
+  const LONG_PRESS = 350;
+  const NOT_A_DRAG =
+    "button, a, input, select, textarea, label, helm-model, [contenteditable]";
+  // The drag in progress, of whichever list: at most one at a time.
+  let dragging = null;
+  kit.onAutoscrolled((dy) => {
+    if (!dragging) return;
+    dragging.asked = 0;
+    if (dy) {
+      dragging.offset += dy;
+      dragging.rank.place();
+    }
+  });
   class Rank extends Part {
+    static get observedAttributes() {
+      return ["items"];
+    }
     setup() {
-      this.items = json(this, "items", []).map(item);
-      this.draw();
+      this.shown = [];
+      this.removed = [];
+      this.edited = false;
+      this.stills = new Map();
+      this.viewer = null;
+      this.undo = null;
+      this.take(json(this, "items", []), false);
+      // Not passive, so a drag begun by a long press holds the page still.
+      this.addEventListener("touchmove", (event) => {
+        if (dragging && dragging.rank === this && event.cancelable) {
+          event.preventDefault();
+        }
+      }, { passive: false });
+      this.addEventListener("contextmenu", (event) => {
+        if (this.pressing || (dragging && dragging.rank === this)) {
+          event.preventDefault();
+        }
+      });
+      this.addEventListener("pointerdown", (event) => this.press(event));
+    }
+    attributeChangedCallback(name, before, after) {
+      if (this.drawn && before !== after) this.items = json(this, "items", []);
+    }
+    get items() {
+      return this.shown.map((each) => each.raw);
+    }
+    set items(list) {
+      if (Array.isArray(list)) this.take(list, true);
+    }
+    get removable() {
+      return this.hasAttribute("removable");
     }
     get value() {
-      return this.items.map((each) => each.id);
+      return this.shown.map((each) => each.id);
     }
+    /** Puts these ids first, in this order, removed or not. */
     set value(ids) {
-      this.restore(ids);
-    }
-    restore(ids) {
       if (!Array.isArray(ids)) return;
-      const byId = new Map(this.items.map((each) => [each.id, each]));
-      const kept = ids.filter((id) => byId.has(id)).map((id) => byId.get(id));
-      const rest = this.items.filter((each) => !ids.includes(each.id));
-      this.items = [...kept, ...rest];
+      const wanted = ids.map(String).filter((id) => this.all.has(id));
+      this.removed = this.removed.filter((id) => !wanted.includes(id));
+      const rest = this.shown.filter((each) => !wanted.includes(each.id));
+      this.shown = [...wanted.map((id) => this.all.get(id)), ...rest];
+      this.draw();
+      this.changed();
+    }
+    saved() {
+      return { order: this.value, removed: this.removed, edited: this.edited };
+    }
+    restore(saved) {
+      const kept = Array.isArray(saved)
+        ? { order: saved, removed: [], edited: true }
+        : saved && typeof saved === "object" && Array.isArray(saved.order)
+        ? saved
+        : null;
+      if (!kept) return;
+      this.removed = Array.isArray(kept.removed) ? kept.removed.map(String) : [];
+      this.edited = kept.edited === true;
+      this.arrange(kept.order.map(String));
       this.draw();
     }
-    move(from, to) {
-      if (to < 0 || to >= this.items.length || from === to) return;
-      const [moved] = this.items.splice(from, 1);
-      this.items.splice(to, 0, moved);
+    /** A new list from the agent, merged with what the user did. */
+    take(list, tell) {
+      const items = list.map((raw) => ({ ...item(raw), raw }));
+      if (dragging && dragging.rank === this) {
+        this.pending = list;
+        return;
+      }
+      const before = JSON.stringify(this.value);
+      this.all = new Map(items.map((each) => [each.id, each]));
+      this.arrange(this.value);
+      if (this.viewer && !this.all.has(this.viewer.id)) this.viewer = null;
+      this.draw();
+      if (tell && JSON.stringify(this.value) !== before) this.changed();
+    }
+    arrange(current) {
+      const merged = mergeRank(
+        current,
+        [...this.all.keys()],
+        this.removed,
+        this.edited,
+      );
+      this.removed = merged.removed;
+      this.shown = merged.order.map((id) => this.all.get(id));
+    }
+    edit() {
+      this.edited = true;
       this.draw();
       kit.touched();
       this.changed();
-      this.querySelectorAll(".hk-rank-row")[to]?.querySelector("button")?.focus();
+    }
+    move(from, to) {
+      if (to < 0 || to >= this.shown.length || from === to) return;
+      const [moved] = this.shown.splice(from, 1);
+      this.shown.splice(to, 0, moved);
+      this.undo = null;
+      this.edit();
+    }
+    /** Up or down one, by a button, which keeps the keyboard's place. */
+    step(index, by) {
+      this.move(index, index + by);
+      const row = this.rows()[index + by];
+      if (!row) return;
+      const [up, down] = row.querySelectorAll(".hk-small");
+      const same = by < 0 ? up : down;
+      (same && !same.disabled ? same : by < 0 ? down : up)?.focus();
+    }
+    remove(index) {
+      const [gone] = this.shown.splice(index, 1);
+      if (!gone) return;
+      this.removed.push(gone.id);
+      this.undo = { id: gone.id, index };
+      if (this.viewer && this.viewer.id === gone.id) this.viewer = null;
+      this.edit();
+      this.querySelector(".hk-rank-undo button")?.focus();
+    }
+    unremove() {
+      const undo = this.undo;
+      this.undo = null;
+      const back = undo && this.all.get(undo.id);
+      if (!back) return this.draw();
+      this.removed = this.removed.filter((id) => id !== undo.id);
+      this.shown.splice(Math.min(undo.index, this.shown.length), 0, back);
+      this.edit();
+    }
+    /** Opens or closes the larger view below an item: one at a time. */
+    view(id) {
+      if (this.viewer && this.viewer.id === id) this.viewer = null;
+      else {
+        const each = this.all.get(id);
+        let node;
+        if (each.model) {
+          // Unnamed: its view is not part of the answer.
+          node = document.createElement("helm-model");
+          node.setAttribute("src", String(each.model));
+          const up = each.up ?? this.getAttribute("up");
+          if (up) node.setAttribute("up", String(up));
+        } else {
+          node = el("img", "hk-rank-large");
+          node.alt = each.label;
+          node.src = helm.media(String(each.image));
+        }
+        this.viewer = { id, node };
+      }
+      this.draw();
+    }
+    thumbSize() {
+      return parseFloat(getComputedStyle(this).getPropertyValue("--hk-thumb")) ||
+        56;
+    }
+    /** A still of an item's model, drawn once, on a context of its own. */
+    still(each, image) {
+      const known = this.stills.get(each.id);
+      if (known && known.model === each.model) {
+        if (known.url) image.src = known.url;
+        else known.wait.push(image);
+        return;
+      }
+      const entry = { model: each.model, url: "", wait: [image] };
+      this.stills.set(each.id, entry);
+      const size = this.thumbSize();
+      import("helm/model")
+        .then((module) =>
+          module.snapshot(String(each.model), {
+            up: each.up ?? this.getAttribute("up") ?? undefined,
+            width: size,
+            height: size,
+          })
+        )
+        .then((url) => {
+          entry.url = url;
+          for (const wait of entry.wait) wait.src = url;
+          entry.wait = [];
+        })
+        .catch((error) => {
+          console.error("helm: no still of " + each.model, error);
+          for (const wait of entry.wait) {
+            wait.replaceWith(el("span", "hk-thumb-note", "3D"));
+          }
+          entry.wait = [];
+        });
+    }
+    rows() {
+      return [...this.querySelectorAll(".hk-rank-row")];
     }
     draw() {
       this.replaceChildren();
       const list = el("ol", "hk-rank");
-      this.items.forEach((each, index) => {
+      this.list = list;
+      this.shown.forEach((each, index) => {
         const row = el("li", "hk-rank-row");
-        row.draggable = true;
-        row.append(el("span", "hk-grip", "⋮⋮"));
+        row.dataset.id = each.id;
+        const grip = el("span", "hk-grip", "⋮⋮");
+        grip.title = "Drag to move";
+        grip.setAttribute("aria-hidden", "true");
+        row.append(grip);
+        if (each.image || each.model) {
+          const thumb = el("button", "hk-thumb");
+          thumb.type = "button";
+          thumb.title = each.model ? "Show in 3D" : "Show larger";
+          thumb.setAttribute("aria-label", thumb.title + ": " + each.label);
+          thumb.setAttribute(
+            "aria-expanded",
+            String(this.viewer?.id === each.id),
+          );
+          const image = el("img");
+          image.alt = "";
+          image.draggable = false;
+          if (each.image) {
+            image.loading = "lazy";
+            image.src = helm.media(String(each.image));
+          } else this.still(each, image);
+          thumb.append(image);
+          thumb.onclick = () => this.view(each.id);
+          row.append(thumb);
+        }
+        if (each.preview) {
+          // The agent's own markup, in the agent's own sandboxed page.
+          const preview = el("div", "hk-preview hk-rank-preview");
+          preview.innerHTML = each.preview;
+          row.append(preview);
+        }
         const text = el("span", "hk-text");
-        text.append(el("span", "hk-label", each.label));
+        // The meta beside the label, at the right, or under it if narrow.
+        const head = el("span", "hk-rank-head");
+        head.append(el("span", "hk-label", each.label));
+        if (each.meta !== undefined && each.meta !== null && each.meta !== "") {
+          head.append(el("span", "hk-meta", String(each.meta)));
+        }
+        text.append(head);
         if (each.description) {
           text.append(el("span", "hk-description", each.description));
         }
         row.append(text);
-        const up = el("button", "hk-small", "↑");
-        up.type = "button";
-        up.title = "Move up";
-        up.disabled = index === 0;
-        up.onclick = () => this.move(index, index - 1);
-        const down = el("button", "hk-small", "↓");
-        down.type = "button";
-        down.title = "Move down";
-        down.disabled = index === this.items.length - 1;
-        down.onclick = () => this.move(index, index + 1);
-        row.append(up, down);
-        row.addEventListener("dragstart", (event) => {
-          event.dataTransfer.setData("text/plain", String(index));
-          row.classList.add("hk-dragging");
-        });
-        row.addEventListener("dragend", () => row.classList.remove("hk-dragging"));
-        row.addEventListener("dragover", (event) => event.preventDefault());
-        row.addEventListener("drop", (event) => {
-          event.preventDefault();
-          this.move(Number(event.dataTransfer.getData("text/plain")), index);
-        });
+        const button = (glyph, title, disabled, act) => {
+          const node = el("button", "hk-small", glyph);
+          node.type = "button";
+          node.title = title;
+          node.setAttribute("aria-label", title + ": " + each.label);
+          node.disabled = disabled;
+          node.onclick = act;
+          return node;
+        };
+        row.append(
+          button("↑", "Move up", index === 0, () => this.step(index, -1)),
+          button("↓", "Move down", index === this.shown.length - 1, () =>
+            this.step(index, 1)),
+        );
+        if (this.removable) {
+          row.append(button("×", "Remove", false, () => this.remove(index)));
+        }
         list.append(row);
+        if (this.viewer && this.viewer.id === each.id) {
+          const holder = el("li", "hk-rank-viewer");
+          const close = el("button", "hk-small hk-rank-close", "Close");
+          close.type = "button";
+          close.onclick = () => this.view(each.id);
+          holder.append(this.viewer.node, close);
+          list.append(holder);
+        }
       });
       this.append(list);
+      if (this.undo && this.all.has(this.undo.id)) {
+        const line = el("div", "hk-rank-undo",
+          "Removed \u201c" + this.all.get(this.undo.id).label + "\u201d. ");
+        const back = el("button", "hk-small", "Undo");
+        back.type = "button";
+        back.onclick = () => this.unremove();
+        line.append(back);
+        this.append(line);
+      }
+    }
+
+    // Dragging, by pointer events: a mouse, a pen or a finger alike.
+    press(event) {
+      if (dragging || this.pressing) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target && target.closest(".hk-rank-row");
+      if (!row || !this.contains(row) || target.closest(NOT_A_DRAG)) return;
+      const index = this.rows().indexOf(row);
+      if (index < 0 || this.shown.length < 2) return;
+      const touch = event.pointerType === "touch";
+      const grip = !!target.closest(".hk-grip");
+      const press = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        row,
+        index,
+        timer: 0,
+      };
+      this.pressing = press;
+      const begin = () => {
+        if (this.pressing !== press) return;
+        stop();
+        this.begin(press, touch);
+      };
+      const move = (moved) => {
+        if (moved.pointerId !== press.id) return;
+        press.y = moved.clientY;
+        const far = Math.hypot(moved.clientX - press.x, moved.clientY - press.y0);
+        // A finger that moves before the long press is scrolling.
+        if (touch && !grip && far > 8) cancel();
+        else if (!touch && far > 4) begin();
+      };
+      press.y0 = press.y;
+      const cancel = () => {
+        stop();
+        this.pressing = null;
+      };
+      const up = (ended) => {
+        if (ended.pointerId === press.id) cancel();
+      };
+      const stop = () => {
+        clearTimeout(press.timer);
+        removeEventListener("pointermove", move, true);
+        removeEventListener("pointerup", up, true);
+        removeEventListener("pointercancel", up, true);
+      };
+      addEventListener("pointermove", move, true);
+      addEventListener("pointerup", up, true);
+      addEventListener("pointercancel", up, true);
+      if (touch && grip) begin();
+      else if (touch) press.timer = setTimeout(begin, LONG_PRESS);
+    }
+    begin(press, touch) {
+      this.pressing = null;
+      // The larger view would sit between rows: it goes, for the drag.
+      if (this.viewer) {
+        this.viewer = null;
+        this.draw();
+        press.row = this.rows()[press.index];
+      }
+      const rows = this.rows();
+      const listTop = this.list.getBoundingClientRect().top;
+      const slots = rows.map((row) => {
+        const box = row.getBoundingClientRect();
+        return { top: box.top - listTop, height: box.height };
+      });
+      const gap = slots.length > 1
+        ? slots[1].top - (slots[0].top + slots[0].height)
+        : 8;
+      const row = press.row;
+      try {
+        row.setPointerCapture(press.id);
+      } catch {
+        // Moves are still heard on the window.
+      }
+      row.classList.add("hk-dragging");
+      this.classList.add("hk-rank-active");
+      if (touch && navigator.vibrate) navigator.vibrate(8);
+      const drag = {
+        rank: this,
+        id: press.id,
+        row,
+        rows,
+        slots,
+        step: slots[press.index].height + gap,
+        from: press.index,
+        to: press.index,
+        clientY: press.y,
+        offset: 0,
+        asked: 0,
+        frame: 0,
+      };
+      drag.start = this.pointerY(drag);
+      dragging = drag;
+      const move = (event) => {
+        if (event.pointerId !== drag.id) return;
+        drag.clientY = event.clientY;
+        drag.offset = 0;
+        this.place();
+      };
+      const end = (event) => {
+        if (event.pointerId !== drag.id) return;
+        finish(event.type === "pointerup");
+      };
+      const finish = (drop) => {
+        removeEventListener("pointermove", move, true);
+        removeEventListener("pointerup", end, true);
+        removeEventListener("pointercancel", end, true);
+        cancelAnimationFrame(drag.frame);
+        dragging = null;
+        this.classList.remove("hk-rank-active");
+        const pending = this.pending;
+        this.pending = null;
+        if (drop && drag.to !== drag.from) this.move(drag.from, drag.to);
+        else this.draw();
+        if (pending) this.take(pending, true);
+      };
+      addEventListener("pointermove", move, true);
+      addEventListener("pointerup", end, true);
+      addEventListener("pointercancel", end, true);
+      const tick = () => {
+        if (dragging !== drag) return;
+        this.scrollNear(drag);
+        drag.frame = requestAnimationFrame(tick);
+      };
+      drag.frame = requestAnimationFrame(tick);
+      this.place();
+    }
+    /** Where the pointer is, down the list, as the page has scrolled. */
+    pointerY(drag) {
+      return drag.clientY + drag.offset - this.list.getBoundingClientRect().top;
+    }
+    /** Moves the dragged row with the pointer, and the others aside. */
+    place() {
+      const drag = dragging;
+      if (!drag || drag.rank !== this) return;
+      const dy = this.pointerY(drag) - drag.start;
+      drag.row.style.transform = "translateY(" + dy + "px)";
+      const slots = drag.slots;
+      const centre = slots[drag.from].top + slots[drag.from].height / 2 + dy;
+      let to = drag.from;
+      while (to < slots.length - 1 &&
+        centre > slots[to + 1].top + slots[to + 1].height / 2) to++;
+      while (to > 0 && centre < slots[to - 1].top + slots[to - 1].height / 2) to--;
+      drag.to = to;
+      drag.rows.forEach((row, index) => {
+        if (index === drag.from) return;
+        const shift = index > drag.from && index <= to
+          ? -drag.step
+          : index < drag.from && index >= to
+          ? drag.step
+          : 0;
+        row.style.transform = shift ? "translateY(" + shift + "px)" : "";
+      });
+    }
+    /**
+     * Near the edge of what is seen, scrolls: this page, if it scrolls
+     * (a panel full screen), else helm's page around the frame.
+     */
+    scrollNear(drag) {
+      const y = drag.clientY + drag.offset;
+      const root = document.scrollingElement || document.documentElement;
+      if (root.scrollHeight > innerHeight + 1) {
+        const step = edgeStep(y, 0, innerHeight);
+        const before = root.scrollTop;
+        if (step) root.scrollTop = before + step;
+        if (root.scrollTop !== before) {
+          this.place();
+          return;
+        }
+      }
+      const now = performance.now();
+      if (drag.asked && now - drag.asked < 300) return;
+      drag.asked = now;
+      kit.autoscroll(y);
     }
   }
 
@@ -548,8 +973,41 @@ img.hk-media { width: auto; max-width: 100%; }
   background: var(--raised); counter-increment: hk; }
 .hk-rank-row::before { content: counter(hk); min-width: 1.2em;
   color: var(--muted); font-variant-numeric: tabular-nums; }
-.hk-rank-row.hk-dragging { opacity: 0.5; }
-.hk-grip { color: var(--muted); cursor: grab; user-select: none; }
+helm-rank { --hk-thumb: 56px; }
+.hk-rank-row { position: relative; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.hk-rank-row img { -webkit-user-drag: none; }
+.hk-rank-active .hk-rank-row { transition: transform 0.15s ease; }
+.hk-rank-active .hk-rank-row.hk-dragging { transition: none; z-index: 1;
+  opacity: 0.92; box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
+  border-color: var(--accent); cursor: grabbing; }
+.hk-grip { color: var(--muted); cursor: grab; user-select: none;
+  touch-action: none; padding: 8px 4px; margin: -8px -2px; }
+.hk-thumb { flex: none; width: var(--hk-thumb); height: var(--hk-thumb);
+  padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  overflow: hidden; background: var(--bg); cursor: zoom-in;
+  display: flex; align-items: center; justify-content: center; }
+.hk-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hk-thumb[aria-expanded="true"] { border-color: var(--accent); }
+.hk-thumb-note { color: var(--muted); font-size: 12px; }
+.hk-rank-preview { flex: none; max-width: 40%; }
+.hk-rank-head { display: flex; flex-wrap: wrap; align-items: baseline;
+  justify-content: space-between; column-gap: 8px; }
+.hk-rank-head .hk-label { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  helm-rank { --hk-thumb: 44px; }
+  .hk-rank-row { gap: 6px; padding: 6px; }
+  .hk-rank-row .hk-small { padding: 1px 5px; }
+}
+.hk-meta { flex: none; margin-left: auto; color: var(--muted); font-size: 12.5px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hk-rank-viewer { position: relative; margin: -2px 0 6px;
+  list-style: none; }
+.hk-rank-viewer helm-model { margin: 0; }
+.hk-rank-close { position: absolute; right: 6px; bottom: 6px; z-index: 1; }
+.hk-rank-large { display: block; max-width: 100%; max-height: 70vh;
+  margin: 0 auto; border-radius: 8px; }
+.hk-rank-undo { margin: 4px 0; font-size: 12.5px; color: var(--muted); }
 .hk-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .hk-label { font-weight: 600; }
 .hk-description { font-size: 12.5px; color: var(--muted); }

@@ -157,6 +157,7 @@ import {
   questionDrafts,
 } from "./held-model.ts";
 import { fullScreenKey, needsView, panelDraft } from "./held-view.ts";
+import { scrollAround } from "./panel-autoscroll.ts";
 import { sheetOpenedKey } from "./panel-question.ts";
 import {
   boardSessions,
@@ -2799,7 +2800,13 @@ export class HelmApp extends LitElement {
     if (!frame || !message || typeof message !== "object") return;
     const id = frame.dataset.panel!;
     if (message.helm === "size" && typeof message.height === "number") {
-      frame.style.height = `${Math.min(Math.max(message.height, 40), 4000)}px`;
+      // Its border too (helm's boxes are border-box): a frame a pixel or
+      // two short of its page scrolls within itself, and on a phone that
+      // takes the swipe that should scroll helm's page.
+      const border = frame.offsetHeight - frame.clientHeight;
+      frame.style.height = `${
+        Math.min(Math.max(message.height, 40), 4000) + border
+      }px`;
     } else if (message.helm === "ready") {
       const vars = this.#themeVars();
       // The frame's origin is opaque, so it can only be addressed as any.
@@ -2833,6 +2840,12 @@ export class HelmApp extends LitElement {
       const panel = this.#openPanel(id);
       if (panel) this.#panelReload(panel);
       else frame.src = frame.getAttribute("src")!;
+    } else if (message.helm === "autoscroll") {
+      // A part dragging near the edge of what is seen of the frame
+      // (`panel-autoscroll.ts`): what holds it scrolls, a little.
+      if (typeof message.y !== "number") return;
+      const dy = scrollAround(frame, message.y);
+      frame.contentWindow?.postMessage({ helm: "autoscrolled", dy }, "*");
     } else if (
       message.helm === "save" && typeof message.state === "string" &&
       message.state.length <= PANEL_DATA_MAX

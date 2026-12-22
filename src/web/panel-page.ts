@@ -128,6 +128,7 @@ const BRIDGE = `<script>
   // the page's in one envelope, so neither overwrites the other.
   let kitState = {};
   const kitRestored = [];
+  const autoscrolled = [];
   // What was saved before the saved state came back is newer than it, and
   // wins over it.
   let restoredYet = false;
@@ -181,6 +182,16 @@ const BRIDGE = `<script>
       touched() {
         edited = true;
         tellBusy();
+      },
+      // A part dragging near the edge of what is seen (<helm-rank>): y is
+      // the pointer, in this page's viewport. helm's page scrolls what holds
+      // the frame, a little, if y is near its visible edge, and says how
+      // far, to listener(dy). null ends the drag.
+      autoscroll(y) {
+        post({ helm: "autoscroll", y: typeof y === "number" ? y : null });
+      },
+      onAutoscrolled(listener) {
+        autoscrolled.push(listener);
       },
     },
   });
@@ -277,6 +288,16 @@ const BRIDGE = `<script>
       for (const listener of listeners) {
         try {
           listener(data);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      return;
+    }
+    if (message.helm === "autoscrolled" && typeof message.dy === "number") {
+      for (const listener of autoscrolled) {
+        try {
+          listener(message.dy);
         } catch (error) {
           console.error(error);
         }

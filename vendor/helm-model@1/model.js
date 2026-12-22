@@ -207,6 +207,145 @@ function points(geometry, colored) {
   };
 }
 
+/** Turns `turn` so `up` ("y" or "z"; G-code is Z-up) is the view's up. */
+function orientTurn(turn, up, kind) {
+  const axis = (up || (kind === "gcode" ? "z" : "y")).toLowerCase();
+  turn.rotation.set(axis === "z" ? -Math.PI / 2 : 0, 0, 0);
+}
+
+/** The camera distance at which a sphere of `radius` fills the frame. */
+function fitDistance(camera, radius) {
+  // The narrower of the two angles of view: a tall frame is narrow.
+  const half = Math.atan(
+    Math.tan((camera.fov * Math.PI) / 360) * Math.min(1, camera.aspect || 1),
+  );
+  return radius / Math.sin(half) * 1.15;
+}
+
+// Stills, for thumbnails (<helm-rank>): drawn one at a time on one context
+// of their own, counted among the LIVE_MAX, and given up once none is
+// asked for a moment, so a list of twenty models costs one context, briefly.
+const stills = new Map();
+let stillQueue = Promise.resolve();
+let still = null;
+let stillIdle = 0;
+const stillSelf = {
+  release() {
+    if (!still) return;
+    still.renderer.dispose();
+    still.renderer.forceContextLoss();
+    still = null;
+    const at = live.indexOf(stillSelf);
+    if (at >= 0) live.splice(at, 1);
+  },
+  seen: () => false,
+};
+
+/**
+ * A still of a model, as an image's address (a data: URL), `width` by
+ * `height` CSS pixels, from the usual angle. The same model asked again is
+ * the same promise. Rejects with "not shared" for a file the page cannot
+ * read, or a reason.
+ */
+export function snapshot(src, options = {}) {
+  const width = Math.max(16, Math.min(1024, Math.round(options.width || 112)));
+  const height = Math.max(
+    16,
+    Math.min(1024, Math.round(options.height || width)),
+  );
+  const key = JSON.stringify([
+    src,
+    options.kind || "",
+    options.up || "",
+    options.color || "",
+    width,
+    height,
+  ]);
+  if (!stills.has(key)) {
+    const made = stillQueue.then(() =>
+      drawStill(String(src || ""), options, width, height)
+    );
+    stillQueue = made.catch(() => {});
+    stills.set(key, made);
+  }
+  return stills.get(key);
+}
+
+async function drawStill(src, options, width, height) {
+  clearTimeout(stillIdle);
+  try {
+    return await drawStillNow(src, options, width, height);
+  } finally {
+    clearTimeout(stillIdle);
+    stillIdle = setTimeout(() => stillSelf.release(), 1500);
+  }
+}
+
+async function drawStillNow(src, options, width, height) {
+  const format = formatOf(src, options.kind);
+  if (!format) throw new Error("not a format helm draws");
+  const material = new MeshStandardMaterial({
+    color: new Color(options.color || css("--accent", "#4a8")),
+    metalness: 0.1,
+    roughness: 0.6,
+  });
+  const loaded = await loadFormat(format, src, material);
+  const scene = new Scene();
+  const camera = new PerspectiveCamera(40, width / height, 0.01, 1e6);
+  scene.add(new HemisphereLight(0xffffff, 0x444444, 1.6));
+  const headlight = new DirectionalLight(0xffffff, 1.4);
+  headlight.position.set(1, 2, 3);
+  camera.add(headlight);
+  scene.add(camera);
+  const turn = new Group();
+  scene.add(turn);
+  const box = new Box3().setFromObject(loaded.object);
+  loaded.object.position.copy(box.getCenter(new Vector3())).negate();
+  turn.add(loaded.object);
+  orientTurn(turn, options.up, loaded.kind);
+  turn.updateMatrixWorld(true);
+  const sphere = new Box3().setFromObject(turn).getBoundingSphere(new Sphere());
+  const radius = sphere.radius || 1;
+  camera.near = radius / 100;
+  camera.far = radius * 100;
+  camera.position.copy(sphere.center).add(
+    new Vector3(1, 0.8, 1.2).normalize().multiplyScalar(
+      fitDistance(camera, radius),
+    ),
+  );
+  camera.lookAt(sphere.center);
+  camera.updateProjectionMatrix();
+  if (!still) {
+    while (live.length >= LIVE_MAX) {
+      const victim = live.find((other) => !other.seen()) ?? live[0];
+      victim.release();
+    }
+    const canvas = document.createElement("canvas");
+    let renderer;
+    try {
+      renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
+    } catch {
+      throw new Error("this browser cannot draw 3D here");
+    }
+    still = { canvas, renderer };
+    live.push(stillSelf);
+  }
+  still.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  still.renderer.setSize(width, height, false);
+  still.renderer.render(scene, camera);
+  const url = still.canvas.toDataURL("image/png");
+  scene.traverse((child) => {
+    if (child.geometry) child.geometry.dispose();
+    const materials = Array.isArray(child.material)
+      ? child.material
+      : child.material
+      ? [child.material]
+      : [];
+    for (const each of materials) each.dispose();
+  });
+  return url;
+}
+
 /**
  * Draws a model into `element`. `save(value)` is called when the user moves
  * the camera, picks a point or moves the layers; `initial` is the value kept

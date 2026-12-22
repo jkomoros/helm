@@ -60,6 +60,7 @@ import {
 } from "../shared/usage.ts";
 import { contextGauge, contextRemaining } from "./session-model.ts";
 import { TOP_TIER_MARK } from "../shared/top-tier.ts";
+import { SCOPE_WINDOW } from "../host/usage-scope.ts";
 import { providerClass } from "./identity-colors.ts";
 import { reserveToggleLabel, splitReserve } from "./reserve.ts";
 import { runStops } from "./spare-mark.ts";
@@ -255,10 +256,10 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
               : usageLevel(row.primary)} ${ctx.isPaused(row.profile)
               ? "paused"
               : ""} ${profileBlocked(ctx, row.profile) ? "blocked" : ""}"
-            title="${blockedTitle(ctx, row.profile)}${riskTitle(
+            title="${blockedTitle(ctx, row.profile)}${scopeTitle(
               ctx,
               row.profile,
-            )}${ctx.isPaused(
+            )}${riskTitle(ctx, row.profile)}${ctx.isPaused(
                 row.profile,
               )
               ? "Paused: nothing new goes here unless you ask.\n"
@@ -267,6 +268,8 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
           >
             ${usageName(ctx, row)} ${profileBlocked(ctx, row.profile)
               ? blockedGlance(ctx, row.profile)
+              : profileScopeBlocked(ctx, row.profile)
+              ? scopeGlance(ctx, row.profile)
               : profileRisk(ctx, row.profile)
               ? riskGlance(ctx, row.profile)
               : resetGlanceView(
@@ -605,6 +608,41 @@ function blockedTitle(ctx: LimitsCtx, profile: string): string {
   return `Blocked by its usage limit until ${resetFull(until / 1000)}` +
     `${why.length > 0 ? ` (${why.join("; ")})` : ""}. helm sends no new ` +
     "work here until then, and resumes sessions the limit stopped.\n\n";
+}
+
+/**
+ * When the top-tier model's own window lifts, ms, while it alone refuses:
+ * the account still works on other models, so `profileBlocked` is null.
+ * Null when the account is blocked outright, or the window allows.
+ */
+function profileScopeBlocked(ctx: LimitsCtx, profile: string): number | null {
+  if (profileBlocked(ctx, profile) !== null) return null;
+  return blockedUntil(
+    ctx.limits.filter((limit) => limit.profile === profile),
+    Date.now(),
+    true,
+  );
+}
+
+/**
+ * In the reset's place, in the alert colour: "✦ back 9p". Says when the
+ * top-tier model works here again; "back", not "blocked", as the account
+ * is not. The week's own reset stays in the hover (docs/design/usage-lift-time.md).
+ */
+function scopeGlance(ctx: LimitsCtx, profile: string): TemplateResult {
+  const until = profileScopeBlocked(ctx, profile);
+  return html`<span class="usage-when blocked">${icon("spark")} back ${
+    until ? resetGlance(until / 1000) : ""
+  }</span>`;
+}
+
+/** The hover's first line while the top-tier window alone refuses. */
+function scopeTitle(ctx: LimitsCtx, profile: string): string {
+  const until = profileScopeBlocked(ctx, profile);
+  if (until === null) return "";
+  return `${shortWindowLabel(SCOPE_WINDOW)} refusing until ${
+    resetFull(until / 1000)
+  }; other models work here.\n\n`;
 }
 
 /** A 5-hour window of a profile on pace to hit its limit before reset. */

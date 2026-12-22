@@ -62,6 +62,8 @@ export class FakeDriver implements AgentDriver {
       default: false,
     },
   ];
+  /** Set by a test to give a profile (by its config dir) models of its own. */
+  modelsFor?: (configDir?: string) => ModelDescription[] | undefined;
   account: ProfileAccount | null = {
     email: "me@example.com",
     plan: "max",
@@ -234,7 +236,7 @@ export class FakeDriver implements AgentDriver {
   describeProfile(configDir?: string): Promise<ProfileDescription> {
     const signedIn = this.signedIn?.(configDir);
     return Promise.resolve({
-      models: this.models,
+      models: this.modelsFor?.(configDir) ?? this.models,
       account: signedIn === false ? null : this.account,
       ...(signedIn === undefined ? {} : { signedIn }),
     });

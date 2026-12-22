@@ -357,6 +357,24 @@ export class Page {
     };
   }
 
+  /**
+   * Whether the main document has an element matching `selector`, asked as
+   * `focusedField` asks, with nothing enabled and nothing injected; only
+   * whether one is there, never what it holds. Rejects on a selector Chrome
+   * refuses.
+   */
+  async has(selector: string): Promise<boolean> {
+    const { root } = await this.#send("DOM.getDocument", { depth: 1 }) as {
+      root?: { nodeId?: number };
+    };
+    if (!root?.nodeId) return false;
+    const { nodeId } = await this.#send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector,
+    }) as { nodeId?: number };
+    return Boolean(nodeId);
+  }
+
   /** Types into whatever has focus. */
   async type(text: string): Promise<void> {
     await this.#send("Input.insertText", { text });

@@ -377,7 +377,9 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
         "and the page are kept. It returns at once: then park_until on " +
         '{"kind": "helm", "action": "browser-returned"} and end your turn. ' +
         "helm wakes you when they hand the browser back, with the site the " +
-        "tab is on.",
+        'tab is on. Or park, beside it, on {"kind": "browser", "selector": ' +
+        "...} for a selector that appears once they have signed in, to " +
+        "wake as soon as it does.",
       parameters: {
         why: {
           type: "string",
@@ -446,8 +448,10 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
             "Take over. Your hold on the browser and the page are kept. " +
             'Now park_until with {"kind": "helm", "action": ' +
             '"browser-returned"} and end your turn: helm wakes you when ' +
-            "they hand it back, with the site the tab is on. Do not use the " +
-            "browser meanwhile.",
+            "they hand it back, with the site the tab is on. Beside it, a " +
+            '{"kind": "browser", "selector": ...} condition wakes you as ' +
+            "soon as the page shows, say, that they are signed in. Do not " +
+            "use the browser meanwhile.",
         };
       },
     },

@@ -154,6 +154,9 @@ export const DEFAULT_DEADLINE_MS = 7 * 24 * 3600_000;
 export const MAX_DEADLINE_MS = 14 * 24 * 3600_000;
 /** How often time, deadlines and held wakes are looked at. */
 export const TICK_MS = 15_000;
+/** How often a wait on a page in helm's browser looks, between loads. */
+export const BROWSER_LOOK_MS = 5_000;
+const MAX_SELECTOR = 500;
 /** How often pull requests, landings and commands are looked at. */
 export const WATCH_MS = 10 * 60_000;
 /** How long a waited-on command may run. */
@@ -182,6 +185,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "ref-changed",
   "text",
   "helm",
+  "browser",
 ]);
 
 /** The kinds the shared watch looks at every `WATCH_MS`. */
@@ -280,6 +284,23 @@ export interface WaitPort {
    * Left out, `helm` is refused.
    */
   helm?: HelmState;
+  /**
+   * helm's browser, for `browser` conditions. Left out, `browser` is
+   * refused.
+   */
+  browser?: {
+    /** Whether the session holds the tab (a hold set aside counts). */
+    holds(sessionId: string): boolean;
+    /**
+     * Whether the tab has an element matching `selector`, and its address;
+     * null if that cannot be told now. Rejects on a selector Chrome
+     * refuses.
+     */
+    look(
+      sessionId: string,
+      selector: string,
+    ): Promise<{ found: boolean; url: string } | null>;
+  };
   /**
    * The judge of free-text conditions: one tool-less call, whose answer is
    * its text. Left out, `text` is refused.
@@ -404,6 +425,12 @@ export function conditionText(
       return condition.criteria;
     case "helm":
       return `you: ${helmActionText(condition, titleOf, dreamTitle)}`;
+    case "browser":
+      return `the page in helm's browser ${
+        condition.present ? "has" : "has no"
+      } \`${condition.selector}\`${
+        condition.url ? ` on an address matching ${condition.url}` : ""
+      }`;
   }
 }
 
@@ -469,6 +496,9 @@ export function conditionHow(
         "web pages, Slack or email; name what it should read in refs";
     case "helm":
       return "seen as soon as the user does it in helm; Needs you shows it";
+    case "browser":
+      return "looked at in the tab each time a page loads, and every " +
+        `${BROWSER_LOOK_MS / 1000} s, also while the user holds the browser`;
   }
 }
 
@@ -483,6 +513,9 @@ export class WaitWatch {
   /** Each watched branch's newest tip seen, by repository and branch. */
   readonly #tips = new Map<string, string>();
   #timer: ReturnType<typeof setInterval> | undefined;
+  #browserTimer: ReturnType<typeof setInterval> | undefined;
+  /** A look at waits on the browser's page under way, so they do not pile. */
+  #browserLooking: Promise<void> | null = null;
   #ticking: Promise<void> | null = null;
   #again: Promise<void> | null = null;
   /** When the shared watch last looked; 0 for never. */
@@ -551,6 +584,13 @@ export class WaitWatch {
     this.load();
     this.#timer = setInterval(() => this.tick(), TICK_MS);
     if (typeof this.#timer === "number") Deno.unrefTimer(this.#timer);
+    this.#browserTimer = setInterval(
+      () => this.browserMoved(),
+      BROWSER_LOOK_MS,
+    );
+    if (typeof this.#browserTimer === "number") {
+      Deno.unrefTimer(this.#browserTimer);
+    }
     // What fell due while helm was down fires on the first tick.
     queueMicrotask(() => this.tick());
   }
@@ -558,6 +598,8 @@ export class WaitWatch {
   stop(): void {
     clearInterval(this.#timer);
     this.#timer = undefined;
+    clearInterval(this.#browserTimer);
+    this.#browserTimer = undefined;
     this.#stopped = true;
     for (const key of [...this.#following.keys()]) this.#stopFollow(key);
   }
@@ -1359,9 +1401,101 @@ export class WaitWatch {
         if ("refused" in made) throw new WaitError(made.refused);
         return made;
       }
+      case "browser":
+        return await this.#browserCondition(caller, fields, where);
       default:
         throw new WaitError(`${where}: helm does not check kind "${kind}".`);
     }
+  }
+
+  async #browserCondition(
+    caller: StoredSession,
+    fields: Record<string, unknown>,
+    where: string,
+  ): Promise<WaitCondition> {
+    const browser = this.#port.browser;
+    if (!browser) {
+      throw new WaitError(`${where}: this helm has no browser.`);
+    }
+    const selector = typeof fields.selector === "string"
+      ? fields.selector.trim()
+      : "";
+    if (!selector || selector.length > MAX_SELECTOR) {
+      throw new WaitError(
+        `${where}: selector must be a CSS selector of 1 to ${MAX_SELECTOR} ` +
+          "characters, such as `#account-menu`.",
+      );
+    }
+    if (fields.present !== undefined && typeof fields.present !== "boolean") {
+      throw new WaitError(`${where}: present must be true or false.`);
+    }
+    const url = fields.url === undefined || fields.url === null
+      ? undefined
+      : typeof fields.url === "string" && fields.url.trim()
+      ? fields.url.trim()
+      : null;
+    if (url === null || (url && url.length > MAX_SELECTOR)) {
+      throw new WaitError(
+        `${where}: url must be a part of the address, or a glob with *.`,
+      );
+    }
+    if (!browser.holds(caller.id)) {
+      throw new WaitError(
+        `${where}: you do not hold helm's browser. Open the page with ` +
+          "browser_navigate first; a wait on the page looks at the tab you " +
+          "hold.",
+      );
+    }
+    try {
+      await browser.look(caller.id, selector);
+    } catch (error) {
+      throw new WaitError(
+        `${where}: Chrome does not take \`${selector}\` as a CSS selector` +
+          `${error instanceof Error ? ` (${oneLine(error.message)})` : ""}.`,
+      );
+    }
+    return {
+      kind: "browser",
+      selector,
+      present: fields.present !== false,
+      ...(url ? { url } : {}),
+    };
+  }
+
+  /**
+   * The tab moved, or the browser's own clock ticked: waits on the page
+   * look now. One look at a time; a look asked meanwhile is the one under
+   * way.
+   */
+  browserMoved(): Promise<void> {
+    if (this.#browserLooking) return this.#browserLooking;
+    if (
+      ![...this.#open.values()].some(({ wait }) =>
+        wait.conditions.some((each) => each.kind === "browser")
+      )
+    ) return Promise.resolve();
+    this.#browserLooking = (async () => {
+      for (const [sessionId, { wait }] of [...this.#open]) {
+        await this.#checkBrowser(sessionId, wait);
+      }
+    })().catch((error) => console.error("helm: a browser wait failed", error))
+      .finally(() => this.#browserLooking = null);
+    return this.#browserLooking;
+  }
+
+  /** A wait's conditions on the browser's page, looked at; fires the first met. */
+  async #checkBrowser(sessionId: string, wait: WaitEvent): Promise<boolean> {
+    const session = this.#port.store.session(sessionId);
+    if (!session) return false;
+    for (const [index, each] of wait.conditions.entries()) {
+      if (each.kind !== "browser") continue;
+      const look = await this.#lookAt(session, each);
+      if (look?.verdict !== "met") continue;
+      if (this.#open.get(sessionId)?.wait.id !== wait.id) return true;
+      this.#fire(sessionId, index, look.reason);
+      return true;
+    }
+    return false;
   }
 
   /** The repository a condition names, or the session's own. */
@@ -1680,6 +1814,7 @@ export class WaitWatch {
       }
       if (this.#checkSessions(sessionId)) continue;
       if (await this.#checkHelm(sessionId, wait)) continue;
+      if (await this.#checkBrowser(sessionId, wait)) continue;
       if (Date.parse(wait.deadline) <= now && !this.#port.quiet?.()) {
         this.end(sessionId, "deadline");
       }
@@ -1874,6 +2009,28 @@ export class WaitWatch {
       at,
     });
     switch (condition.kind) {
+      case "browser": {
+        const browser = this.#port.browser;
+        // Nothing is to come on a tab the session no longer holds.
+        if (!browser?.holds(session.id)) {
+          return look(
+            "met",
+            "you no longer hold helm's browser, so its page is not looked at",
+          );
+        }
+        const seen = await browser.look(session.id, condition.selector)
+          .catch(() => null);
+        if (!seen) return null;
+        if (condition.url && !urlMatches(condition.url, seen.url)) return null;
+        if (seen.found !== condition.present) return null;
+        const site = siteOfUrl(seen.url);
+        return look(
+          "met",
+          `the page${site ? ` on ${site}` : ""} ${
+            condition.present ? "has" : "has no"
+          } \`${condition.selector}\``,
+        );
+      }
       case "ci-green": {
         const ci = await this.#port.ci?.of(session, condition.repo)
           .catch(() => null);
@@ -3055,6 +3212,27 @@ function releaseWhat(
 }
 
 /** A glob (`*` any run, `?` one character) as a whole-name pattern. */
+/** A `browser` wait's `url`: a glob with `*` for the whole address, else a part of it. */
+export function urlMatches(pattern: string, url: string): boolean {
+  if (!pattern.includes("*")) return url.includes(pattern);
+  // Only `*` is a wildcard: an address's `?` is its own.
+  const body = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*");
+  return new RegExp(`^${body}$`).test(url);
+}
+
+/** The scheme and host of an address, never its path or query. */
+function siteOfUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function globPattern(glob: string): RegExp {
   const body = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replaceAll("*", ".*").replaceAll("?", ".");

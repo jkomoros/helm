@@ -707,6 +707,12 @@ export type WaitCondition =
   }
   | { kind: "text"; criteria: string; refs: string[]; everyHours: number }
   /**
+   * The page in helm's browser that the session holds has (`present`) or
+   * lacks an element matching `selector`, on an address that matches `url`
+   * (a substring, or a glob with `*`) if one is given.
+   */
+  | { kind: "browser"; selector: string; present: boolean; url?: string }
+  /**
    * The user does something in helm (`helm-actions.ts`): `subject` is what
    * it is done to, if named; `was`, the state at park time, if not.
    */

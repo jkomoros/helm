@@ -11,6 +11,11 @@
  *   shown (first, if none); one the agent no longer lists is gone.
  * - What the user removed stays removed while the agent still lists it,
  *   and is forgotten once it does not.
+ *
+ * placeBack(shown, place) gives the index a removed item is restored at,
+ * from the ids beside it when it was removed ({before, after}, null at an
+ * end): after the one it followed, if still shown; else before the one it
+ * preceded; else first, if it was first; else the end.
  */
 export const RANK_MERGE = String.raw`
 function mergeRank(current, incoming, removed, edited) {
@@ -36,5 +41,13 @@ function mergeRank(current, incoming, removed, edited) {
     shown.add(id);
   });
   return { order: out, removed: gone };
+}
+function placeBack(shown, place) {
+  if (!place) return shown.length;
+  const before = place.before === null ? -1 : shown.indexOf(place.before);
+  if (before >= 0) return before + 1;
+  const after = place.after === null ? -1 : shown.indexOf(place.after);
+  if (after >= 0) return after;
+  return place.before === null ? 0 : shown.length;
 }
 `;

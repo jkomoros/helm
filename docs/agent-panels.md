@@ -147,9 +147,20 @@ print next, which fix first. Each item may carry, beside `id`, `label` and
 - `meta`: short text beside the label, at the right (a duration, a filament
   colour), under it on a narrow screen.
 
-`removable` adds a remove button to each row, with Undo for the last one. The
-value is the ids in order, without those removed, offered by `<helm-send>` as
-the user works.
+`removable` adds a × to each row. What the user removes leaves the value and
+waits under the list in a closed "Removed (n)", newest first, each with a
+Restore that puts it back after the item it followed (else before the one it
+preceded, else at the end); an Undo for the last removal shows until the next
+move. The value is the ids in order, without those removed, offered by
+`<helm-send>` as the user works. Use `removable` whenever the user may drop
+items from the list, rather than a `<helm-checklist>` of what to keep beside it:
+that repeats every item, and the two can disagree. It stays opt-in, because a
+ranking where every item must stay (which first, of fixes all wanted) has
+nothing to remove.
+
+On a phone (a coarse pointer, or a screen 480px wide or less) the × grows to
+36px and the small buttons answer a finger's width around them without taking
+that room from the row.
 
 ```html
 <helm-rank name="queue" removable up="z" items='[
@@ -190,10 +201,11 @@ Seen by `scripts/panel-rank-check.ts`, in headless Chrome by real touch events
 at 382×678 and by mouse at 1100 wide, on the fake driver: a swipe on a row
 scrolls helm and moves nothing; a long press then a drag, and a drag from the
 grip, move a row; held at the screen's edge, a drag scrolls helm's page and
-carries the row to the end; images and a model's still show; Remove, Undo, a
-pushed list, and the live viewer. Not seen on a real iPhone: Safari is expected
-to behave the same (it honours `touch-action` and a cancelled `touchmove`), but
-was not driven.
+carries the row to the end; images and a model's still show; a tap on the ×,
+Undo, the closed "Removed (n)" and Restore from it, a pushed list (which keeps a
+removed item in Removed), and the live viewer. Not seen on a real iPhone: Safari
+is expected to behave the same (it honours `touch-action` and a cancelled
+`touchmove`), but was not driven.
 
 ## Step 5, as built
 

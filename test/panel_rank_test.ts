@@ -76,8 +76,32 @@ Deno.test("the kit's script parses, and the rank has its touch drag and rich ite
       "module.snapshot(",
       "hk-meta",
       'hasAttribute("removable")',
+      "hk-rank-removed",
+      "putBack(",
       "this.pending = list",
     ]
   ) assert(script.includes(needed), needed);
   assert(PANEL_KIT.includes("touch-action: none"));
+});
+
+type PlaceBack = (
+  shown: string[],
+  place: { before: string | null; after: string | null } | undefined,
+) => number;
+const placeBack = new Function(
+  `${RANK_MERGE}; return placeBack;`,
+)() as PlaceBack;
+
+Deno.test("Restore puts an item back beside the one it was beside", () => {
+  // After the item it followed, wherever that is now.
+  assertEquals(placeBack(["a", "c", "d"], { before: "c", after: "d" }), 2);
+  assertEquals(placeBack(["c", "a", "d"], { before: "a", after: "x" }), 2);
+  // That one gone too: before the one it preceded.
+  assertEquals(placeBack(["a", "d"], { before: "c", after: "d" }), 1);
+  // It was first: first again, if its follower is gone too.
+  assertEquals(placeBack(["b", "c"], { before: null, after: "a" }), 0);
+  assertEquals(placeBack(["b", "a"], { before: null, after: "a" }), 1);
+  // Both gone, or no place known (a reload of an older save): the end.
+  assertEquals(placeBack(["a", "b"], { before: "x", after: "y" }), 2);
+  assertEquals(placeBack(["a", "b"], undefined), 2);
 });

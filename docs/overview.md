@@ -322,6 +322,37 @@ words to a Keepers list on the overview, each with copy and ✕ to unkeep. Each 
 a `helm.keeper` event (`src/host/keepers.ts`), folded by `OverviewFold`; the
 agent is not told.
 
+## Status board
+
+Why: a long project (several workstreams, sub-agents, pull requests,
+blockers) had no structured, glanceable status. A marked plan is one flat
+list; a panel of the agent's own HTML looks different every time, cannot be
+summed up on the dashboard, and goes stale.
+
+The agent keeps one with the bus tool `set_status_board` (`src/host/board.ts`):
+a title, a one-line state, sections (workstreams) of items, and lists of
+blockers and what is next. Each item has a state (todo, doing, blocked,
+waiting, done, dropped), an optional note and owner, and optional links: a
+session, a pull request (`owner/name#N`), a commit or branch, a URL. Set whole,
+the call replaces the board; `updates` changes items by id, which is the cheap
+tick at a milestone; `clear` takes it down. Each call is one `helm.board`
+event holding the whole board as it then stands; the fold keeps the newest.
+
+The overview composes it when a page asks (`composeBoard`), filling linked
+items from what helm already has: a linked session's own status and newest
+report line, and the newest summary of a linked pull request that a details
+or landing lookup already brought. Nothing new is fetched from GitHub. Where
+the live state disagrees with the agent's word (it says doing, the session is
+archived; it says done, the PR is open), both are shown and the item is
+flagged. The board shows how many of its agent's turns have ended since it
+was last updated, called out once that is three or more.
+
+It heads the overview, under the status line: workstream rows with their
+counts and a bar, that open to their items (a row with work in hand opens by
+itself). A marked plan stays in its own card: the two are not merged. The
+row's `SessionPhase.board` carries it in a line, which the dashboard lists
+under Boards ("Rollout · 14/22 done · 2 blocked"), blocked boards first.
+
 ## Lifecycle
 
 One line per change, read left to right: **PR → CI → landed → deployed →

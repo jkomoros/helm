@@ -234,3 +234,44 @@ Deno.test("parts are read as the shell would split them", () => {
   ]);
   assertEquals(commandParts("a ''"), [["a", ""]]);
 });
+
+Deno.test("Codex's shell wrapper is read through: a rule is for the command", () => {
+  const commit = rule("git commit");
+  const wrapped = `/bin/zsh -lc "git commit --only -m 'a b' -- docs/x.md"`;
+  assertEquals(allows(wrapped, [commit]), "git commit");
+  assertEquals(
+    allows("bash -c 'cd sub && git commit -m x'", [commit]),
+    commit.prefix,
+  );
+  assertEquals(
+    allows("/bin/zsh -l -c 'git commit -m x'", [commit]),
+    commit.prefix,
+  );
+  // What the script holds is read as plainly as any command, or asked.
+  assertEquals(
+    allows(`/bin/zsh -lc 'git commit -m x && rm -r y'`, [commit]),
+    null,
+  );
+  assertEquals(allows(`/bin/zsh -lc 'git commit -m "$X"'`, [commit]), null);
+  // The suggestion names the command, not the shell.
+  assertEquals(suggestRule(wrapped, where)?.prefix, "git commit");
+  assertEquals(
+    suggestRule("/bin/zsh -lc 'git pull --rebase --autostash'", where)?.prefix,
+    "git pull",
+  );
+});
+
+Deno.test("a rule for a shell alone covers nothing, and cannot be written", () => {
+  // As "Always allow…" once suggested for every Codex command.
+  for (const prefix of ["/bin/zsh", "bash -c", "zsh -lc"]) {
+    assertEquals(allows("/bin/zsh -lc 'rm -r build'", [rule(prefix)]), null);
+    assertEquals(allows(`${prefix} x`, [rule(prefix)]), null);
+    assertThrows(() => checkRule(prefix, null));
+  }
+  // A script a shell runs by its path is a command like any other.
+  checkRule("bash scripts/build.sh", null);
+  assertEquals(
+    allows("bash scripts/build.sh --fast", [rule("bash scripts/build.sh")]),
+    "bash scripts/build.sh",
+  );
+});

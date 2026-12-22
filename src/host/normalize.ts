@@ -12,6 +12,7 @@ import {
   acpTurnEnd,
   acpUpdate,
 } from "./acp.ts";
+import { AUTO_REVIEW_DONE, autoReviewLine } from "../shared/auto-review.ts";
 import type { EventRecord, ProviderId } from "./types.ts";
 
 export type NormalizedView = Pick<
@@ -268,6 +269,14 @@ export function normalizeCodexEvent(event: unknown): NormalizedView {
     }
     case "account/rateLimits/updated":
       view.kind = "rate_limit";
+      return view;
+    case AUTO_REVIEW_DONE:
+      view.text = autoReviewLine(params)?.text ?? null;
+      return view;
+    case "guardianWarning":
+      view.text = typeof params.message === "string"
+        ? preview(params.message)
+        : null;
       return view;
     default:
       return view;

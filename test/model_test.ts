@@ -366,6 +366,69 @@ Deno.test("a Codex turn that fails, stops or retries says so", () => {
   );
 });
 
+Deno.test("Codex's auto-review says in the log what it allowed and refused", () => {
+  const t = "thread-1";
+  const review = (status: string, action: unknown, extra = {}) => ({
+    method: "item/autoApprovalReview/completed",
+    params: {
+      threadId: t,
+      turnId: "turn-1",
+      reviewId: `r-${status}`,
+      targetItemId: null,
+      startedAtMs: 1,
+      completedAtMs: 2,
+      decisionSource: "agent",
+      action,
+      review: { status, ...extra },
+    },
+  });
+  const transcript = new Transcript();
+  const events = codexLog(
+    review("approved", {
+      type: "command",
+      command: "git commit -m x",
+      cwd: "/work",
+      source: "shell",
+    }, { riskLevel: "low", rationale: "A local commit." }),
+    review("denied", {
+      type: "networkAccess",
+      host: "example.com",
+      port: 443,
+      protocol: "https",
+      target: "example.com:443",
+    }, { riskLevel: "high", rationale: null }),
+    review("approved", {
+      type: "mcpToolCall",
+      server: "helm",
+      toolName: "browser_click",
+    }),
+    review("inProgress", { type: "command", command: "ls" }),
+    { method: "guardianWarning", params: { threadId: t, message: "Careful." } },
+  );
+  assertEquals(
+    events[0].text,
+    "Codex's auto-review allowed “git commit -m x” (low risk): A local commit.",
+  );
+  transcript.add(events);
+  assertEquals(
+    transcript.items(MAIN_SCOPE).map((item) =>
+      item.type === "note" ? [item.tone, item.text] : item.type
+    ),
+    [
+      [
+        "muted",
+        "Codex's auto-review allowed “git commit -m x” (low risk): A local commit.",
+      ],
+      [
+        "error",
+        "Codex's auto-review refused network access to example.com (high risk)",
+      ],
+      ["muted", "Codex's auto-review allowed the helm tool browser_click"],
+      ["error", "Careful."],
+    ],
+  );
+});
+
 Deno.test("Codex notifications normalize to the kinds Claude's share", () => {
   const t = "thread-1";
   const kinds = [

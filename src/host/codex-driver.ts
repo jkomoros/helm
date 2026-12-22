@@ -102,15 +102,33 @@ export function codexToolArgs(
 
 /**
  * helm's Codex modes, which are Codex's own presets: the sandbox commands run
- * in, and when Codex asks before going outside it.
+ * in, when Codex asks before going outside it, and who answers it then.
+ *
+ * In `auto` Codex's own auto-review answers: a sub-agent of Codex's that
+ * weighs each escalation (a command leaving the sandbox, the network, a
+ * write outside the workspace, an MCP tool that asks) and approves or
+ * refuses it, as Claude's classifier does in Claude's auto. In `read-only`
+ * the human answers, whatever the profile's own config says.
  */
 export const CODEX_MODE_SETTINGS: Record<
   string,
-  { sandbox: string; approvalPolicy: string }
+  { sandbox: string; approvalPolicy: string; approvalsReviewer: string }
 > = {
-  "read-only": { sandbox: "read-only", approvalPolicy: "on-request" },
-  auto: { sandbox: "workspace-write", approvalPolicy: "on-request" },
-  "full-access": { sandbox: "danger-full-access", approvalPolicy: "never" },
+  "read-only": {
+    sandbox: "read-only",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+  },
+  auto: {
+    sandbox: "workspace-write",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "auto_review",
+  },
+  "full-access": {
+    sandbox: "danger-full-access",
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+  },
 };
 export const CODEX_MODES = ["read-only", "auto"];
 export const CODEX_FULL_ACCESS = "full-access";
@@ -779,6 +797,7 @@ export class CodexDriver implements AgentDriver {
         cwd: context.cwd,
         sandbox: settings.sandbox,
         approvalPolicy: settings.approvalPolicy,
+        approvalsReviewer: settings.approvalsReviewer,
         ...(context.model ? { model: context.model } : {}),
         ...(context.instructions
           ? { developerInstructions: context.instructions }

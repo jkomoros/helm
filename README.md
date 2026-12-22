@@ -1444,14 +1444,36 @@ port the system picks and presents a key. The socket is not HTTP, is not what
   [docs/design/tool-pipe-key.md](docs/design/tool-pipe-key.md).
 - **Approval:** helm's tools run unasked, as for Claude, except one that asks
   the human itself (`run_on_machine`). For Codex that is helm's own server's
-  `default_tools_approval_mode`, set by `-c` and written to no file; for
-  Antigravity the ACP driver answers `agy`'s permission request for those of
-  helm's tools itself, and no other.
+  `default_tools_approval_mode`, set by `-c` and written to no file, and in
+  `auto` one that asks goes to Codex's auto-review, as Claude's auto sends it to
+  Claude's classifier; for Antigravity the ACP driver answers `agy`'s permission
+  request for those of helm's tools itself, and no other.
 - **Known gaps:** Antigravity's own sub-agents cannot be turned off, and a call
   of theirs to helm's tools runs as their session's. `agy` cuts off any MCP tool
   call at 180 s, so a long `wait_for_session` or a panel left open ends in its
   timeout error; the fix is designed, not built
   (`docs/design/agy-tool-timeout.md`).
+
+### What "auto" lets each provider do
+
+helm's `auto` is meant to mean one thing whatever runs the session: routine acts
+go ahead, judged by the vendor's own reviewer, and the rest ask. Each is set
+through the vendor's official interface; nothing is written to a profile.
+
+- **Claude:** Claude Code's auto mode. Its classifier approves or refuses each
+  act; edits in the working directory and read-only commands need none.
+- **Codex:** the `workspace-write` sandbox, `on-request` approvals, and
+  `approvalsReviewer: "auto_review"` on the thread, so an escalation (a command
+  leaving the sandbox, the network, a write outside the workspace, one of helm's
+  tools that asks) goes to Codex's own reviewer sub-agent rather than to the
+  human. Each decision is a line in the log. `read-only` sends them to the human
+  whatever the profile's config says.
+- **Antigravity:** `agy`'s own `auto` session mode, which asks about what its
+  auto-review escalates. helm answers for its own tools that do not ask, and no
+  others.
+- **Allow rules** ("Always allow…", `allow-rules.ts`) read a command through a
+  shell wrapper (`/bin/zsh -lc '…'`, as Codex runs every command), so a rule
+  names the command; a rule for a shell alone covers nothing.
 
 ### helm's browser
 

@@ -127,7 +127,7 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
       auto: {
         label: "Auto",
         description:
-          "Edits and runs commands inside the workspace sandbox; asks before going outside it.",
+          "Edits and runs commands inside the workspace sandbox; Codex's own auto-review allows or refuses going outside it, as Claude's classifier does.",
         width: 3,
         confined: true,
       },

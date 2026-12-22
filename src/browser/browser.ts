@@ -295,6 +295,7 @@ export class Browser implements BrowserView {
   #listeners = new Set<() => void>();
   /** The sites the holder is kept to; `null` is every site. */
   #sites: readonly string[] | null = null;
+  #moved = new Set<() => void>();
   /** Where each window's own frame last went, by its CDP session. */
   #seen = new Map<string, string | null>();
   /** The tab whose navigations Chrome is holding for helm to judge. */
@@ -339,6 +340,34 @@ export class Browser implements BrowserView {
   }
 
   /** The session that holds the browser, if one does. */
+  /**
+   * For a session's wait on the page (`park_until`'s `browser`): whether
+   * the tab it holds has an element matching `selector`, and the tab's
+   * address. Asked of helm itself, not through a session's act, so it is
+   * asked while the user holds the browser too (the hold set aside is still
+   * the session's): it says only whether such an element is there. Null if
+   * the session does not hold the tab, or it is being handed back. Rejects
+   * on a selector Chrome refuses.
+   */
+  async probe(
+    sessionId: string,
+    selector: string,
+  ): Promise<{ found: boolean; url: string } | null> {
+    const page = this.#page;
+    if (this.#holder !== sessionId || !page || this.#settling) return null;
+    const url = await page.url();
+    return { found: await page.has(selector), url };
+  }
+
+  /**
+   * Called when the tab goes to another page, or one finishes loading: a
+   * wait on the page looks again then rather than at its next tick.
+   */
+  onMoved(listener: () => void): () => void {
+    this.#moved.add(listener);
+    return () => this.#moved.delete(listener);
+  }
+
   holder(): string | null {
     return this.#holder;
   }
@@ -711,6 +740,14 @@ export class Browser implements BrowserView {
         shown: this.#shown === popup.targetId,
       })),
     ];
+  }
+
+  #tellMoved(): void {
+    for (const listener of this.#moved) {
+      try {
+        listener();
+      } catch { /* one listener's failure is its own */ }
+    }
   }
 
   #seenOn(page: Page | null): string | null {
@@ -1441,7 +1478,15 @@ export class Browser implements BrowserView {
         if (!from || frame?.parentId) return;
         this.#seen.set(from, originOf(String(frame.url ?? "")));
         if (this.#hold) this.#tellViews();
+        if (from === page.session) this.#tellMoved();
       });
+      for (
+        const event of ["Page.loadEventFired", "Page.navigatedWithinDocument"]
+      ) {
+        launched.cdp.on(event, (_params, from) => {
+          if (from === page.session) this.#tellMoved();
+        });
+      }
       launched.cdp.on("Fetch.requestPaused", (params, from) => {
         if (from !== page.session) return;
         const url = String((params.request as { url?: unknown })?.url ?? "");

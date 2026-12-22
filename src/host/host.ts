@@ -1672,7 +1672,12 @@ export class AgentHost implements HostApi {
     const offHold = this.#browser?.onHold((change) =>
       this.#browserHoldChanged(change)
     );
+    // A wait on the page looks as soon as the tab moves.
+    const offMoved = this.#browser?.onMoved(() =>
+      void this.#waits?.browserMoved()
+    );
     // A stopped host hears nothing more of a browser that outlives it.
+    if (offMoved) this.#stopTimers.push(offMoved);
     if (offHolder) this.#stopTimers.push(offHolder);
     if (offHold) this.#stopTimers.push(offHold);
     this.#newId = options.newId ?? (() => crypto.randomUUID());
@@ -2147,6 +2152,16 @@ export class AgentHost implements HostApi {
           return seen.ok;
         },
       },
+      ...(options.browser
+        ? {
+          browser: {
+            holds: (sessionId: string) => this.#browser?.holder() === sessionId,
+            look: (sessionId: string, selector: string) =>
+              this.#browser?.probe(sessionId, selector) ??
+                Promise.resolve(null),
+          },
+        }
+        : {}),
       judge: {
         config: selfPark,
         call: async (prompt, system, title) =>

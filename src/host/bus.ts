@@ -2097,7 +2097,14 @@ export class Bus {
               'message and closes it), "browser-returned" (the user hands ' +
               "back helm's browser, after browser_hand_over or a take-over " +
               "of theirs; you are told the site the tab is on; also met if " +
-              "you no longer hold the browser)}. repo left out is this " +
+              'you no longer hold the browser)}; {"kind": "browser", ' +
+              '"selector": a CSS selector, "present"?: false (met when ' +
+              'none matches; left out, when one does), "url"?: a part of ' +
+              "the address, or a glob with *} (the page in helm's browser " +
+              "that you hold, looked at on each load and every few seconds, " +
+              "also while the user has taken it over: e.g. a selector that " +
+              "appears once they have signed in; met too if you no longer " +
+              "hold the browser). repo left out is this " +
               "session's " +
               "own. A shell command needs park_until_command.",
           },

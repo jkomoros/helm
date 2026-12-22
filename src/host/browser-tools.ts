@@ -174,7 +174,10 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
           type: "string",
           description:
             "The sites' host names, with commas between: github.com, " +
-            "linear.app. A name covers the hosts under it",
+            "linear.app. A name covers the hosts under it. Naming an " +
+            "identity provider's sign-in host (accounts.google.com, " +
+            "login.microsoftonline.com, appleid.apple.com) also covers " +
+            "the other hosts its sign-in passes through",
         },
         why: {
           type: "string",

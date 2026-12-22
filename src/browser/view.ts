@@ -102,6 +102,12 @@ export interface ViewHold {
    * site, another window was shown), until it is started again.
    */
   secretEnded: string | null;
+  /**
+   * The scheme and host the shown window last went to, so the user sees
+   * where they are: while they hold it, no site fence keeps the tab. Told
+   * only to that view.
+   */
+  site: string | null;
 }
 
 /** A dialog a page opened (`alert`, `confirm`, `prompt`, or leaving it). */

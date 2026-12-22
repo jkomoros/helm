@@ -65,6 +65,15 @@ As with another machine (`docs/machines.md`):
   arguments could. Only where the tab itself goes is judged: what a page embeds
   or loads is the page's. A later request adds sites; it never narrows a session
   the human let onto every site.
+- **A sign-in host brings its provider's hops.** An identity provider's sign-in
+  passes the tab through other hosts of its own before it comes back (Google's
+  sets its session on `accounts.youtube.com` and the country site's
+  `accounts.google.*`). A grant kept to the one host named would stop it half
+  way, and an agent cannot be expected to know them. So a grant that covers a
+  provider's sign-in host covers that provider's hops too (`SIGN_IN_HOPS` in
+  `src/browser/sites.ts`: Google, Microsoft, Apple; GitHub's stays on
+  github.com), and the card lists them beside the sites, so the grant is widened
+  only by what the user is shown.
 - **A window a page opens is closed** while a session holds the browser: nobody
   would keep it to the sites, and it would cover the one tab. While the user
   holds it, a window is theirs, and kept ("In the page"); every window but the
@@ -209,6 +218,9 @@ work in the tab, then:
   window closes itself;
 - every session's browser tools are refused, reads included, and told the user
   has the browser. The session that held it keeps its hold, set aside;
+- no site fence keeps the tab: the user goes where they like, and the address
+  field shows the host the shown window is on. The session's sites are put back
+  at its next act, which is refused on a tab left elsewhere but a way back;
 - no other view is sent a frame, and none is kept for a view that opens.
 
 **Enter a secret**, under the bar with Hand back, is for a password or a

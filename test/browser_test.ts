@@ -35,7 +35,7 @@ import {
 } from "../src/browser/view.ts";
 import { exactOrigin } from "../src/web/auth.ts";
 import { DatabaseSync } from "node:sqlite";
-import { siteAllows, sitesOf } from "../src/browser/sites.ts";
+import { signInHopsOf, siteAllows, sitesOf } from "../src/browser/sites.ts";
 import { heldTitle } from "../src/client/held-model.ts";
 import { BROWSER_ACT } from "../src/host/types.ts";
 import { browserTools, LOCKED_NOTE } from "../src/host/browser-tools.ts";
@@ -1515,6 +1515,98 @@ Deno.test("a site is a host name, and stands for the hosts under it", () => {
   assert(!siteAllows(null, "chrome://settings"));
 });
 
+Deno.test("a grant on a provider's sign-in host covers that provider's sign-in hops, and says so", () => {
+  const google = ["accounts.google.com", "console.cloud.example.com"];
+  // Google's session hop, and its country sites' accounts hosts.
+  assert(siteAllows(google, "https://accounts.youtube.com/accounts/SetSID?x"));
+  assert(siteAllows(google, "https://accounts.google.de/accounts/SetSID"));
+  assert(siteAllows(google, "https://accounts.google.co.uk/"));
+  assert(siteAllows(google, "https://myaccount.google.com/"));
+  // Not a name under a country site, nor another of Google's hosts.
+  assert(!siteAllows(google, "https://accounts.google.evil.test/"));
+  assert(!siteAllows(google, "https://accounts.google.de.evil.test/"));
+  assert(!siteAllows(google, "https://www.youtube.com/"));
+  assert(!siteAllows(google, "https://mail.google.com/"));
+  // A grant that names no sign-in host brings no hops.
+  assert(
+    !siteAllows(["console.cloud.example.com"], "https://accounts.youtube.com/"),
+  );
+  assert(
+    !siteAllows(["youtube.com.evil.test"], "https://accounts.youtube.com/"),
+  );
+  // A site that covers the sign-in host brings them too.
+  assert(siteAllows(["google.com"], "https://accounts.youtube.com/"));
+  assert(siteAllows(["login.microsoftonline.com"], "https://login.live.com/"));
+  assert(siteAllows(["appleid.apple.com"], "https://idmsa.apple.com/"));
+
+  assertEquals(signInHopsOf(google), [
+    "Google's sign-in hops: accounts.youtube.com, accounts.google.* " +
+    "(country sites), myaccount.google.com, gds.google.com",
+  ]);
+  assertEquals(signInHopsOf(["github.com", "example.com"]), []);
+  // What the grant already names is not said twice.
+  assertEquals(
+    signInHopsOf(["appleid.apple.com", "idmsa.apple.com", "account.apple.com"]),
+    [],
+  );
+});
+
+Deno.test("while the user holds the browser no fence keeps the tab, and it keeps it again at the session's next act", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one", () => null, ["example.com"]);
+    assert(
+      !(await tools.get("browser_navigate")!.run({
+        url: "https://example.com/",
+      })).isError,
+    );
+    const answered = (requestId: string) =>
+      chrome.sent.find(({ method, params }) =>
+        method.startsWith("Fetch.") && params.requestId === requestId
+      );
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    assert(chrome.methods().includes("Fetch.disable"));
+    // The user's sign-in hops through a host of the provider's own.
+    chrome.emit("Fetch.requestPaused", {
+      requestId: "hop",
+      frameId: "main",
+      request: { url: "https://other.test/SetSID" },
+    });
+    await until(() => answered("hop") !== undefined);
+    assertEquals(answered("hop")?.method, "Fetch.continueRequest");
+    // The view is told where the tab went.
+    chrome.emit("Page.frameNavigated", {
+      frame: { id: "main", url: "https://other.test/SetSID?x=1" },
+    });
+    await until(() => view.hold?.site === "https://other.test");
+    // An embedded frame's navigation is not where the tab is.
+    chrome.emit("Page.frameNavigated", {
+      frame: { id: "inner", parentId: "main", url: "https://widgets.test/" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assertEquals(view.hold?.site, "https://other.test");
+    await view.viewer.handBack();
+    assertEquals(view.hold, null);
+
+    const enables = () =>
+      chrome.methods().filter((m) => m === "Fetch.enable").length;
+    const before = enables();
+    await tools.get("browser_navigate")!.run({ url: "https://example.com/" });
+    assertEquals(enables(), before + 1, "kept to its sites again");
+    chrome.emit("Fetch.requestPaused", {
+      requestId: "after",
+      frameId: "main",
+      request: { url: "https://other.test/" },
+    });
+    await until(() => answered("after") !== undefined);
+    assertEquals(answered("after")?.method, "Fetch.failRequest");
+  } finally {
+    await browser.close();
+  }
+});
+
 Deno.test("a session kept to sites is stopped on the network, wherever the tab was sent from", async () => {
   const chrome = fakeChrome();
   const browser = browserOn(chrome);
@@ -1640,6 +1732,19 @@ Deno.test("a session asks for the browser on named sites, and the human's yes le
     await helm.answer("allow");
     await more;
     assertEquals(session.view().browserSites, ["example.com", "second.test"]);
+
+    // A provider's sign-in host: its hops are on the card, and granted.
+    const signIn = ask.run({ sites: "accounts.google.com", why: "Sign in" });
+    await until(() => helm.host.pendingHeldActs().length === 1);
+    assertEquals(helm.host.pendingHeldActs()[0].input.signInHops, [
+      "Google's sign-in hops: accounts.youtube.com, accounts.google.* " +
+      "(country sites), myaccount.google.com, gds.google.com",
+    ]);
+    await helm.answer("allow");
+    assert((await signIn).text.includes("Google's sign-in hops"));
+    assert(
+      !(await go.run({ url: "https://accounts.youtube.com/SetSID" })).isError,
+    );
 
     // The menu's own grant is every site.
     await session.allow();

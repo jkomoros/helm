@@ -5,8 +5,9 @@
  * size, a swipe on a row scrolls helm's page and moves nothing; a long
  * press then a drag moves a row; the grip drags at once; held near the
  * screen's edge a drag scrolls helm's page and carries the row down; the
- * images, a model's still and the meta show; Remove and Undo; a list the
- * agent pushes keeps the user's order and adds its new item. Then a mouse
+ * images, a model's still and the meta show; a tap on the ×, Undo, the
+ * closed "Removed (n)" list and Restore from it; a list the agent pushes
+ * keeps the user's order and removals and adds its new item. Then a mouse
  * drag on a desktop. It runs a throwaway host with the fake driver (no
  * agent, no quota) and a headless Chrome on a profile of its own.
  *
@@ -171,6 +172,12 @@ addEventListener("message", async (event) => {
   const out = { key };
   if (ask === "remove") row(id).querySelector("button[title=Remove]").click();
   if (ask === "undo") rank.querySelector(".hk-rank-undo button").click();
+  if (ask === "openRemoved") rank.querySelector(".hk-rank-removed > summary").click();
+  if (ask === "restore") {
+    [...rank.querySelectorAll(".hk-rank-gone")].find((r) => r.dataset.id === id)
+      .querySelector("button").click();
+  }
+  await sleep(50);
   if (ask === "view") {
     row(id).querySelector(".hk-thumb").click();
     for (let i = 0; i < 40 && !rank.querySelector(".hk-rank-viewer canvas, .hk-rank-viewer .hk-model-stage[style*=url]"); i++) await sleep(100);
@@ -181,9 +188,12 @@ addEventListener("message", async (event) => {
     const box = r.getBoundingClientRect();
     const g = r.querySelector(".hk-grip").getBoundingClientRect();
     const l = r.querySelector(".hk-label").getBoundingClientRect();
+    const x = r.querySelector(".hk-rank-remove").getBoundingClientRect();
     return { id: r.dataset.id, top: box.top, bottom: box.bottom,
       grip: [g.left + g.width / 2, g.top + g.height / 2],
-      label: [l.left + l.width / 2, l.top + l.height / 2] };
+      label: [l.left + l.width / 2, l.top + l.height / 2],
+      remove: [x.left + x.width / 2, x.top + x.height / 2],
+      removeSize: [x.width, x.height] };
   });
   out.value = rank.value;
   out.collected = helmCollect();
@@ -193,6 +203,12 @@ addEventListener("message", async (event) => {
   out.meta = [...rank.querySelectorAll(".hk-meta")].map((m) => m.textContent);
   out.previews = rank.querySelectorAll(".hk-rank-preview").length;
   out.undo = !!rank.querySelector(".hk-rank-undo");
+  const box = rank.querySelector(".hk-rank-removed");
+  out.removed = box && { open: box.open,
+    summary: box.querySelector("summary").textContent,
+    ids: [...box.querySelectorAll(".hk-rank-gone")].map((r) => r.dataset.id),
+    seen: [...box.querySelectorAll(".hk-rank-gone")].filter((r) => r.checkVisibility()).length,
+    restore: [...box.querySelectorAll(".hk-rank-gone button")].map((b) => b.textContent) };
   out.gripTouch = getComputedStyle(rank.querySelector(".hk-grip")).touchAction;
   parent.postMessage({ check: out }, "*");
 });
@@ -318,6 +334,7 @@ async function ask(what: string, extra: Record<string, unknown> = {}) {
         row.top += f.top; row.bottom += f.top;
         row.grip = [row.grip[0] + f.left, row.grip[1] + f.top];
         row.label = [row.label[0] + f.left, row.label[1] + f.top];
+        row.remove = [row.remove[0] + f.left, row.remove[1] + f.top];
       }
       return c;
     })()`);
@@ -499,18 +516,66 @@ try {
     } of 11)`,
   );
 
-  // Remove and Undo.
+  // Remove, by a finger on the ×; Undo; the Removed list and Restore.
+  await toTop();
+  await sleep(300);
+  s = await ask("state");
+  expect(
+    s.rows.every((row: any) =>
+      row.removeSize[0] >= 32 && row.removeSize[1] >= 32
+    ),
+    `the × is a finger's size on a phone (${s.rows[0].removeSize})`,
+  );
+  expect(!s.removed, "no Removed list while nothing is removed");
   const gone = s.value[1] === "knob" ? s.value[2] : s.value[1];
   const goneAt = s.value.indexOf(gone);
-  s = await ask("remove", { id: gone });
+  const goneRow = s.rows.find((row: any) => row.id === gone);
+  await touch("touchStart", ...goneRow.remove);
+  await sleep(60);
+  await touch("touchEnd");
+  await sleep(400);
+  s = await ask("state");
   expect(
     !s.value.includes(gone) && s.value.length === 11 && s.undo,
-    "Remove drops the item from the value, with Undo",
+    "a tap on the × drops the item from the value, with Undo",
+  );
+  expect(
+    s.removed && !s.removed.open && s.removed.summary === "Removed (1)" &&
+      s.removed.seen === 0,
+    `it waits in a closed "Removed (1)" (${JSON.stringify(s.removed)})`,
   );
   s = await ask("undo");
   expect(
-    s.value.indexOf(gone) === goneAt && s.value.length === 12,
-    "Undo puts it back where it was",
+    s.value.indexOf(gone) === goneAt && s.value.length === 12 && !s.removed,
+    "Undo puts it back where it was, and the Removed list goes",
+  );
+  // Two removed; Restore the first from the opened list.
+  // One after it, so where it was is still its index.
+  const also = s.value.slice(goneAt + 2).find((each: string) =>
+    each !== "knob"
+  )!;
+  s = await ask("remove", { id: gone });
+  s = await ask("remove", { id: also });
+  s = await ask("openRemoved");
+  expect(
+    s.removed?.open && s.removed.summary === "Removed (2)" &&
+      s.removed.seen === 2 && s.removed.ids[0] === also &&
+      s.removed.restore.every((t: string) => t === "Restore"),
+    `opened, "Removed (2)" lists both, newest first, each with Restore`,
+  );
+  await capture("phone-removed");
+  s = await ask("restore", { id: gone });
+  expect(
+    s.value.indexOf(gone) === goneAt && s.value.length === 11 &&
+      s.removed?.open && s.removed.ids.join() === also,
+    `Restore puts it back where it was (${
+      s.value.indexOf(gone)
+    } vs ${goneAt}), and the list stays open`,
+  );
+  s = await ask("restore", { id: also });
+  expect(
+    s.value.length === 12 && !s.removed,
+    "the last Restore closes the list",
   );
   s = await ask("remove", { id: gone });
   const userOrder = s.value.slice();
@@ -531,6 +596,10 @@ try {
     s.value[0] === "new-part" &&
       JSON.stringify(s.value.slice(1)) === JSON.stringify(userOrder),
     "a pushed list adds its new item and keeps the user's order and removal",
+  );
+  expect(
+    s.removed?.ids.join() === gone,
+    "the removed item stays in the Removed list after a push",
   );
 
   // One live 3D view, on a tap of the model's still.
@@ -576,6 +645,21 @@ try {
     s.value[1] === desk[0] && s.value[0] === desk[1],
     `a mouse drags a row on a desktop (${s.value.slice(0, 3)})`,
   );
+  expect(
+    s.rows[0].removeSize[0] >= 28 && s.rows[0].removeSize[0] <= 34,
+    `the × on a desktop (${s.rows[0].removeSize})`,
+  );
+  if (!s.removed?.open) s = await ask("openRemoved");
+  s = await ask("restore", { id: gone });
+  expect(
+    s.value.includes(gone) && !s.removed,
+    "Restore after a push brings it back",
+  );
+  s = await ask("remove", { id: gone });
+  s = await ask("openRemoved");
+  await evaluate(`document.querySelector("iframe[data-panel]")
+    .scrollIntoView({ block: "end" })`);
+  await sleep(400);
   await capture("desktop");
 } finally {
   ws.close();

@@ -118,8 +118,10 @@ const SCRIPT = String.raw`
    * finger), near the edge of what is seen scrolling it; or with the up and
    * down buttons, which a keyboard reaches. An item may show an image, a
    * still of a 3D model (one live viewer at a time, on a tap), the agent's
-   * markup, and short meta text. Its value is the ids in order, without
-   * those removed. A new list (the items property or attribute) keeps the
+   * markup, and short meta text. With removable, a × on each row; what is
+   * removed waits in a closed "Removed (n)" list under it, each with a
+   * Restore that puts it back beside the item it was beside. Its value is
+   * the ids in order, without those removed. A new list (the items property or attribute) keeps the
    * user's order and removals (mergeRank), and waits for a drag to end.
    */
   ${RANK_MERGE}
@@ -153,6 +155,9 @@ const SCRIPT = String.raw`
     setup() {
       this.shown = [];
       this.removed = [];
+      // Where each removed item stood: the ids beside it, for Restore.
+      this.places = new Map();
+      this.removedOpen = false;
       this.edited = false;
       this.stills = new Map();
       this.viewer = null;
@@ -191,13 +196,19 @@ const SCRIPT = String.raw`
       if (!Array.isArray(ids)) return;
       const wanted = ids.map(String).filter((id) => this.all.has(id));
       this.removed = this.removed.filter((id) => !wanted.includes(id));
+      for (const id of wanted) this.places.delete(id);
       const rest = this.shown.filter((each) => !wanted.includes(each.id));
       this.shown = [...wanted.map((id) => this.all.get(id)), ...rest];
       this.draw();
       this.changed();
     }
     saved() {
-      return { order: this.value, removed: this.removed, edited: this.edited };
+      return {
+        order: this.value,
+        removed: this.removed,
+        edited: this.edited,
+        places: Object.fromEntries(this.places),
+      };
     }
     restore(saved) {
       const kept = Array.isArray(saved)
@@ -208,6 +219,11 @@ const SCRIPT = String.raw`
       if (!kept) return;
       this.removed = Array.isArray(kept.removed) ? kept.removed.map(String) : [];
       this.edited = kept.edited === true;
+      this.places = new Map(
+        kept.places && typeof kept.places === "object"
+          ? Object.entries(kept.places)
+          : [],
+      );
       this.arrange(kept.order.map(String));
       this.draw();
     }
@@ -233,6 +249,10 @@ const SCRIPT = String.raw`
         this.edited,
       );
       this.removed = merged.removed;
+      for (const id of this.places.keys()) {
+        if (!this.removed.includes(id)) this.places.delete(id);
+      }
+      if (this.undo && !this.removed.includes(this.undo.id)) this.undo = null;
       this.shown = merged.order.map((id) => this.all.get(id));
     }
     edit() {
@@ -261,19 +281,31 @@ const SCRIPT = String.raw`
       const [gone] = this.shown.splice(index, 1);
       if (!gone) return;
       this.removed.push(gone.id);
-      this.undo = { id: gone.id, index };
+      this.places.set(gone.id, {
+        before: this.shown[index - 1]?.id ?? null,
+        after: this.shown[index]?.id ?? null,
+      });
+      this.undo = { id: gone.id };
       if (this.viewer && this.viewer.id === gone.id) this.viewer = null;
       this.edit();
       this.querySelector(".hk-rank-undo button")?.focus();
     }
-    unremove() {
-      const undo = this.undo;
-      this.undo = null;
-      const back = undo && this.all.get(undo.id);
-      if (!back) return this.draw();
-      this.removed = this.removed.filter((id) => id !== undo.id);
-      this.shown.splice(Math.min(undo.index, this.shown.length), 0, back);
+    /** Puts a removed item back, beside what it was beside (placeBack). */
+    putBack(id) {
+      const back = this.all.get(id);
+      if (!back || !this.removed.includes(id)) return this.draw();
+      this.removed = this.removed.filter((each) => each !== id);
+      const place = this.places.get(id);
+      this.places.delete(id);
+      if (this.undo && this.undo.id === id) this.undo = null;
+      const at = placeBack(this.shown.map((each) => each.id), place);
+      this.shown.splice(at, 0, back);
+      if (!this.removed.length) this.removedOpen = false;
       this.edit();
+      // The keyboard's place: the next Restore, else the row put back.
+      const next = this.querySelector(".hk-rank-gone button");
+      if (next) next.focus();
+      else this.rows()[at]?.querySelector("button")?.focus();
     }
     /** Opens or closes the larger view below an item: one at a time. */
     view(id) {
@@ -399,7 +431,9 @@ const SCRIPT = String.raw`
             this.step(index, 1)),
         );
         if (this.removable) {
-          row.append(button("×", "Remove", false, () => this.remove(index)));
+          const remove = button("×", "Remove", false, () => this.remove(index));
+          remove.className = "hk-rank-remove";
+          row.append(remove);
         }
         list.append(row);
         if (this.viewer && this.viewer.id === each.id) {
@@ -413,14 +447,59 @@ const SCRIPT = String.raw`
       });
       this.append(list);
       if (this.undo && this.all.has(this.undo.id)) {
+        const id = this.undo.id;
         const line = el("div", "hk-rank-undo",
-          "Removed \u201c" + this.all.get(this.undo.id).label + "\u201d. ");
+          "Removed \u201c" + this.all.get(id).label + "\u201d. ");
         const back = el("button", "hk-small", "Undo");
         back.type = "button";
-        back.onclick = () => this.unremove();
+        back.onclick = () => this.putBack(id);
         line.append(back);
         this.append(line);
       }
+      this.drawRemoved();
+    }
+    /** What the user removed, newest first, closed until opened. */
+    drawRemoved() {
+      const gone = this.removed.filter((id) => this.all.has(id)).reverse();
+      if (!gone.length) return;
+      const box = el("details", "hk-rank-removed");
+      box.open = this.removedOpen;
+      box.addEventListener("toggle", () => {
+        this.removedOpen = box.open;
+      });
+      box.append(el("summary", "", "Removed (" + gone.length + ")"));
+      const list = el("ul", "hk-rank-gone-list");
+      for (const id of gone) {
+        const each = this.all.get(id);
+        const row = el("li", "hk-rank-gone");
+        row.dataset.id = id;
+        if (each.image || each.model) {
+          const image = el("img", "hk-rank-gone-thumb");
+          image.alt = "";
+          image.draggable = false;
+          if (each.image) {
+            image.loading = "lazy";
+            image.src = helm.media(String(each.image));
+          } else this.still(each, image);
+          row.append(image);
+        }
+        const text = el("span", "hk-text");
+        const head = el("span", "hk-rank-head");
+        head.append(el("span", "hk-label", each.label));
+        if (each.meta !== undefined && each.meta !== null && each.meta !== "") {
+          head.append(el("span", "hk-meta", String(each.meta)));
+        }
+        text.append(head);
+        row.append(text);
+        const restore = el("button", "hk-small", "Restore");
+        restore.type = "button";
+        restore.setAttribute("aria-label", "Restore: " + each.label);
+        restore.onclick = () => this.putBack(id);
+        row.append(restore);
+        list.append(row);
+      }
+      box.append(list);
+      this.append(box);
     }
 
     // Dragging, by pointer events: a mouse, a pen or a finger alike.
@@ -1008,6 +1087,36 @@ helm-rank { --hk-thumb: 56px; }
 .hk-rank-large { display: block; max-width: 100%; max-height: 70vh;
   margin: 0 auto; border-radius: 8px; }
 .hk-rank-undo { margin: 4px 0; font-size: 12.5px; color: var(--muted); }
+.hk-rank-remove { flex: none; display: inline-flex; align-items: center;
+  justify-content: center; width: 30px; height: 30px; margin-left: 2px;
+  padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--muted); font: inherit;
+  font-size: 20px; line-height: 1; cursor: pointer; }
+.hk-rank-remove:hover { color: var(--text); border-color: var(--muted); }
+.hk-rank-removed { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.hk-rank-removed > summary { cursor: pointer; padding: 6px 2px;
+  width: fit-content; user-select: none; -webkit-user-select: none; }
+.hk-rank-gone-list { list-style: none; margin: 0; padding: 0; }
+.hk-rank-gone { display: flex; align-items: center; gap: 8px; margin: 4px 0;
+  padding: 4px 8px; border: 1px dashed var(--line); border-radius: 8px; }
+.hk-rank-gone .hk-label { font-weight: 500; }
+.hk-rank-gone-thumb { flex: none; width: 28px; height: 28px; object-fit: cover;
+  border-radius: 4px; }
+/*
+ * A finger's width around the small buttons, without taking that room: where
+ * the pointer is coarse, or the screen a phone's (headless Chrome, as the
+ * check drives it, never reports a coarse pointer).
+ */
+@media (pointer: coarse), (max-width: 480px) {
+  .hk-rank-remove { width: 36px; height: 36px; }
+  .hk-rank-row .hk-small, .hk-rank-gone .hk-small, .hk-rank-undo .hk-small,
+  .hk-rank-remove { position: relative; }
+  .hk-rank-row .hk-small::after, .hk-rank-gone .hk-small::after,
+  .hk-rank-undo .hk-small::after { content: ""; position: absolute;
+    inset: -10px -3px; }
+  .hk-rank-remove::after { content: ""; position: absolute; inset: -4px; }
+  .hk-rank-removed > summary { padding: 10px 2px; }
+}
 .hk-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .hk-label { font-weight: 600; }
 .hk-description { font-size: 12.5px; color: var(--muted); }

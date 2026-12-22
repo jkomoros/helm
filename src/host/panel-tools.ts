@@ -91,8 +91,11 @@ export interface PanelToolsOptions {
 const KIT = " Ready-made parts save you writing the common ones, and keep " +
   "what the user did across a reload by themselves: " +
   '<helm-rank name="order" items=\'["a","b"]\'> to put items in ' +
-  "order, by drag (touch too) or buttons; add removable for a remove " +
-  "button; a rank item may also carry image (a path), model (a path, " +
+  "order, by drag (touch too) or buttons; add removable whenever the " +
+  "user may also drop items (a queue): each row gets a ×, what is " +
+  "removed waits in a closed Removed list to restore, and the value " +
+  "leaves it out, so never add a separate checklist of what to keep; " +
+  "a rank item may also carry image (a path), model (a path, " +
   "drawn as a still, live on a tap), preview (html) and meta (short " +
   "text such as a duration), and setting its `items` from " +
   'helm.on("data") keeps the user\'s order; <helm-choices name="pick" options=\'[{"label":"A", ' +

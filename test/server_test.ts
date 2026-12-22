@@ -428,7 +428,14 @@ Deno.test("a panel's page is served only to helm's own page, under its own polic
   assertEquals(served.response.status, 200);
   const policy = served.response.headers.get("content-security-policy")!;
   assert(policy.startsWith("sandbox allow-scripts;"));
-  assert(!policy.includes("connect-src"));
+  // Its script may ask only its own info route how old a file is.
+  const connect = /connect-src ([^;]*);/.exec(policy)?.[1] ?? "";
+  assert(
+    connect.split(" ").every((source) =>
+      source.includes(`/panel-info/${act.id}/`)
+    ),
+    policy,
+  );
   assert(served.text.includes("<p>hello</p>"));
   assert(served.text.includes('post({ helm: "send", data: text })'));
   // Another site, or no word of where it comes from, is refused.

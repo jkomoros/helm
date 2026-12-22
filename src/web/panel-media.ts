@@ -67,6 +67,20 @@ export function mediaCapHolds(
   return given.length === wanted.length && timingSafeEqual(given, wanted);
 }
 
+/**
+ * Where a panel's page asks how old a file is, and how big: a media file it
+ * may show, or a file its agent declared for it to read, with the same
+ * capability (`<prefix><panel>/<capability>?path=`). The answer is those two
+ * numbers and helm's clock, never the file's bytes, so a page that may only
+ * show a frame can still say truthfully when it was written.
+ */
+export const PANEL_INFO = "/panel-info/";
+
+/** Where a panel's page asks for a file's age, less the `?path=`. */
+export function panelInfoBase(panelId: string, cap: string): string {
+  return `${PANEL_INFO}${encodeURIComponent(panelId)}/${cap}`;
+}
+
 /** Where a panel's page asks, with its capability, less the `?path=`. */
 export function panelMediaBase(panelId: string, cap: string): string {
   return `${PANEL_MEDIA}${encodeURIComponent(panelId)}/${cap}`;
@@ -75,9 +89,10 @@ export function panelMediaBase(panelId: string, cap: string): string {
 /** The panel and capability a request's path names, if it is such a path. */
 export function parsePanelMediaPath(
   pathname: string,
+  prefix = PANEL_MEDIA,
 ): { panelId: string; cap: string } | undefined {
-  if (!pathname.startsWith(PANEL_MEDIA)) return undefined;
-  const parts = pathname.slice(PANEL_MEDIA.length).split("/");
+  if (!pathname.startsWith(prefix)) return undefined;
+  const parts = pathname.slice(prefix.length).split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) return undefined;
   try {
     return { panelId: decodeURIComponent(parts[0]), cap: parts[1] };
@@ -95,6 +110,23 @@ export function parsePanelMediaPath(
  * Empty if the panel or the host is not plainly a name.
  */
 export function panelMediaSources(panelId: string, headers: Headers): string {
+  return panelSources(PANEL_MEDIA, panelId, headers);
+}
+
+/**
+ * Where a panel's page may ask how old a file is (`helm.fileInfo`): this
+ * panel's own info route, and nothing else of helm's. The page's one other
+ * `connect-src`, beside its declared files.
+ */
+export function panelInfoSources(panelId: string, headers: Headers): string {
+  return panelSources(PANEL_INFO, panelId, headers);
+}
+
+function panelSources(
+  prefix: string,
+  panelId: string,
+  headers: Headers,
+): string {
   if (!/^[\w.-]+$/.test(panelId)) return "";
   const hosts = new Set(
     [headers.get("host"), headers.get("x-forwarded-host")]
@@ -103,9 +135,7 @@ export function panelMediaSources(panelId: string, headers: Headers): string {
       ),
   );
   return [...hosts].flatMap((host) =>
-    ["http", "https"].map((scheme) =>
-      `${scheme}://${host}${PANEL_MEDIA}${panelId}/`
-    )
+    ["http", "https"].map((scheme) => `${scheme}://${host}${prefix}${panelId}/`)
   ).join(" ");
 }
 
@@ -191,18 +221,40 @@ export function mediaResponse(
   media: PanelMediaFile,
   rangeHeader: string | null,
   readable = false,
+  ifNoneMatch: string | null = null,
 ): Response {
-  const { file, size, type } = media;
+  const { file, size, type, mtime } = media;
   const headers: Record<string, string> = {
     "content-type": type,
     "accept-ranges": "bytes",
-    // The file may change under the same path.
+    // The file may change under the same path: a browser asks again each
+    // time, and the tag below makes asking cheap when it has not.
     "cache-control": readable ? "no-store" : "private, no-cache",
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
     "referrer-policy": "no-referrer",
-    ...(readable ? { "access-control-allow-origin": "null" } : {}),
+    ...(readable
+      ? {
+        "access-control-allow-origin": "null",
+        "access-control-expose-headers": "last-modified, etag, x-helm-mtime",
+      }
+      : {}),
   };
+  if (mtime !== undefined) {
+    // When the file was written, so a page can tell a live feed from one
+    // whose writer stopped (`docs/agent-panels.md`, live feeds).
+    headers["last-modified"] = new Date(mtime).toUTCString();
+    headers["etag"] = fileTag(size, mtime);
+    headers["x-helm-mtime"] = String(mtime);
+    if (
+      rangeHeader === null && ifNoneMatch !== null &&
+      ifNoneMatch.split(",").some((tag) => tag.trim() === headers["etag"])
+    ) {
+      file.close();
+      const { "content-type": _, ...rest } = headers;
+      return new Response(null, { status: 304, headers: rest });
+    }
+  }
   const range = byteRange(rangeHeader, size);
   if (range === "none") {
     file.close();
@@ -222,4 +274,30 @@ export function mediaResponse(
     status: range === "whole" ? 200 : 206,
     headers,
   });
+}
+
+/** A file's tag, from its size and when it was written. */
+export function fileTag(size: number, mtime: number): string {
+  return `W/"${size.toString(36)}-${Math.floor(mtime).toString(36)}"`;
+}
+
+/**
+ * The answer to a page's `helm.fileInfo`: when the file was written, its
+ * size, and helm's clock now, so the page reckons the file's age without
+ * trusting its own device's clock. Closes the file; never its bytes.
+ */
+export function infoResponse(media: PanelMediaFile, now: number): Response {
+  media.file.close();
+  return new Response(
+    JSON.stringify({ mtime: media.mtime ?? null, size: media.size, now }),
+    {
+      headers: {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "access-control-allow-origin": "null",
+      },
+    },
+  );
 }

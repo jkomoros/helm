@@ -26,17 +26,20 @@ export function pageTag(html: string): string {
  * route (`panelMediaSources` in `panel-media.ts`), which a page can show and
  * cannot read. Scripts also from `vendorSources`, the libraries helm
  * carries (`vendor.ts`), and scripts and reads from `filesSources`: this
- * panel's own declared files (`panel-files.ts`), the one place `fetch` may
- * go (`docs/rich-views.md`).
+ * panel's own declared files (`panel-files.ts`), where `fetch` may go
+ * (`docs/rich-views.md`), as it may to `infoSources`: this panel's own info
+ * route, which says how old a file is and never what is in it
+ * (`PANEL_INFO` in `panel-media.ts`).
  */
 export function panelCsp(
   mediaSources = "",
-  { filesSources = "", vendorSources = "" } = {},
+  { filesSources = "", vendorSources = "", infoSources = "" } = {},
 ): string {
   const media = mediaSources ? ` ${mediaSources}` : "";
   const files = filesSources ? ` ${filesSources}` : "";
   const vendor = vendorSources ? ` ${vendorSources}` : "";
-  const connect = filesSources ? `connect-src ${filesSources}; ` : "";
+  const reads = [filesSources, infoSources].filter(Boolean).join(" ");
+  const connect = reads ? `connect-src ${reads}; ` : "";
   return "sandbox allow-scripts; default-src 'none'; " +
     `script-src 'unsafe-inline'${vendor}${files}; ` +
     `style-src 'unsafe-inline'${files}; ` +
@@ -88,6 +91,8 @@ export interface PanelPageMedia {
    * included, less `/r/<path>` or `/a/<path>`.
    */
   files?: string;
+  /** Where to ask a file's age (`PANEL_INFO`), less the `?path=`. */
+  info?: string;
 }
 
 /**
@@ -246,6 +251,23 @@ const BRIDGE = `<script>
         if (typeof path !== "string") throw new TypeError("helm.media needs a path");
         mediaUsed = true;
         return media ? media.base + "?path=" + encodeURIComponent(path) : "";
+      },
+      // When a file the page shows or reads was last written, its size,
+      // and helm's clock: {mtime, size, now}, or null where helm will not
+      // say (missing, not this page's to see). mtime and now are helm's ms.
+      async fileInfo(path) {
+        if (typeof path !== "string") throw new TypeError("helm.fileInfo needs a path");
+        if (!media || !media.info) return null;
+        mediaUsed = true;
+        try {
+          const response = await fetch(
+            media.info + "?path=" + encodeURIComponent(path),
+            { cache: "no-store" },
+          );
+          return response.ok ? await response.json() : null;
+        } catch {
+          return null;
+        }
       },
       // A file the agent declared this page may read (files on the panel
       // tools), for fetch() or a loader. Relative to the working directory.

@@ -801,6 +801,77 @@ the keyboard in a sandboxed frame's field.
 that outlives the view). The reload is of the whole page: a page that wants to
 change without one reads `data_path`.
 
+## Step 13, as built
+
+A feed that shows its true age. An agent's home often shows a file a background
+process of its keeps writing: a camera's latest frame, a status file. Pages
+labelled it by when they fetched it ("LIVE", "now", "2 s ago" from the last
+image load), so when the writer hung (its process still alive, its input
+stalled) the panel kept saying "now" over a frame an hour old. The page could
+not know better: an `<img>` cannot read a response's headers, and nothing told
+it when the file was written.
+
+- **Each file's mtime, from helm.** The media and declared-file routes send
+  `Last-Modified`, a weak `ETag` (size and mtime) and `X-Helm-Mtime` with each
+  file, and answer `304` to an `If-None-Match` that matches, so asking again is
+  cheap and nothing stale is kept (`private, no-cache` for media, `no-store` for
+  files read by script, as before). A declared file exposes those headers to the
+  page's script.
+- **`helm.fileInfo(path)`** resolves to `{mtime, size, now}` (ms since the
+  epoch, `now` by helm's clock, so a phone whose clock is off still reckons the
+  right age), or `null` where helm will not say. It asks a route of its own,
+  `/panel-info/<panel>/<capability>?path=`, with the same capability as media
+  (`PANEL_INFO` in `src/web/panel-media.ts`), for a media file the page may show
+  or a file its agent declared, under exactly those rules (`host.panelMedia`,
+  then `host.panelFile`), and answers with those three numbers only, never the
+  file's bytes.
+- **`<helm-live src every? stale? kind? label? alt?>`** (`Live` in
+  `src/web/panel-kit.ts`). Every `every` (default `2s`) it asks the file's info,
+  and loads the file again only when its mtime or size changed. An image is
+  shown with a badge: `● LIVE · 4 s ago` while the file is younger than `stale`
+  (default `30s`), then `Stale · last frame 1 h 10 m ago` on grey, the image
+  dimmed and greyed, and the element gets a `data-stale` attribute. A `.json`
+  file (or `kind="json"`), which the agent declares in `files`, is read into the
+  element's `data` property, with a `data` event each time it changes. The badge
+  ticks every second from helm's clock at the last answer. Nothing is asked
+  while the page is hidden; it asks at once when seen again. A file that goes
+  missing says "Feed gone"; one never there, "No feed". `value` is
+  `{mtime, age, stale}`, and `change` fires when `stale` flips. Durations take
+  `ms`, `s`, `m` or `h`.
+
+```html
+<helm-live src="live/frame.jpg" every="2s" stale="30s"
+  alt="Printer camera"></helm-live>
+<helm-live id="status" src="live/status.json" stale="1m"></helm-live>
+<script>
+document.getElementById("status").addEventListener("data", (event) => {
+  /* event.detail is the parsed file */
+});
+</script>
+```
+
+**For the agent.** Never write a LIVE badge or a "now" of your own: a page knows
+when it fetched, not when the file was written. The file's mtime is the
+heartbeat: have the writer replace or touch the file at least as often as
+`stale`, so a writer that died or hung shows as stale. A writer with nothing new
+to write (a camera pointed at a still scene still writes frames; a status that
+did not change does not) touches the file anyway.
+
+**What changes in what is trusted.** A page's script may now learn when a media
+file it may show was written, and its size, which before it could not read. Its
+bytes stay unreadable. The page's `connect-src` gains only its own info route; a
+page with no capability (a past panel) has none.
+
+**Checked.** `test/panel_media_test.ts`: the headers, the `304`, the info route
+and its refusals, a rewritten file's new mtime, and the policy.
+`scripts/live-check.ts`, headless Chrome at phone and desktop sizes on the fake
+driver: a file rewritten every second shows `LIVE`; left alone past `stale`, the
+badge turns `Stale` and the image dims.
+
+**Not built.** helm telling the agent that a feed its home shows went stale, so
+it can restart its writer: the page knows, the host does not, and a host-side
+watch of files would outlive any view.
+
 ## Safari and phones
 
 Until this section everything above was seen in headless Chrome and the Mac app
@@ -963,6 +1034,9 @@ HTML:
   root (step 11).
 - `helm.busy(on)`: the user is in the middle of something in the page, so helm
   does not load it again when its file changes (step 12).
+- `helm.fileInfo(path)`: when a file the page shows or reads was written, its
+  size, and helm's clock, for a feed's true age (step 13; `<helm-live>` uses
+  it).
 - `helm.state` / `helm.save(value)`: state kept across a reload of the page, in
   the tab's drafts, like every other unsent input in helm (`drafts.ts`). helm
   reloads its pages when it updates, so a half-done ranking must survive that.

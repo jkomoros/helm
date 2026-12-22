@@ -232,7 +232,12 @@ export async function openPanelFile(
       }
       if (!kind.mark(head.subarray(0, filled))) throw new Error("no mark");
     }
-    return { file, size: info.size, type: kind.type };
+    return {
+      file,
+      size: info.size,
+      type: kind.type,
+      mtime: info.mtime?.getTime(),
+    };
   } catch {
     file.close();
     return undefined;

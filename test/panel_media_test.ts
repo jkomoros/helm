@@ -317,7 +317,13 @@ Deno.test("a panel's page plays its session's media in ranges, with its capabili
     `media-src data: blob: http://${origin}/panel-media/${panel}/ `,
   );
   assertStringIncludes(policy, "default-src 'none'");
-  assert(!policy.includes("connect-src"));
+  // A script may ask how old a file is, at this panel's own info route, and
+  // nowhere else.
+  assertStringIncludes(
+    policy,
+    `connect-src http://${origin}/panel-info/${panel}/ ` +
+      `https://${origin}/panel-info/${panel}/; `,
+  );
 
   const get = (url: string, headers: Record<string, string> = {}) =>
     fetch(`${r.base}${url}`, { headers });
@@ -342,6 +348,56 @@ Deno.test("a panel's page plays its session's media in ranges, with its capabili
   // A page may show it; its script may not read it.
   assertEquals(whole.headers.get("access-control-allow-origin"), null);
   assertEquals(new Uint8Array(await whole.arrayBuffer()), video);
+  // When it was written, so a page can tell a live feed from a dead one;
+  // a browser asking again for the same file is told it has not changed.
+  const written = (await Deno.stat(join(dir, "renders/take a.mp4"))).mtime!
+    .getTime();
+  assertEquals(whole.headers.get("x-helm-mtime"), String(written));
+  assertEquals(
+    whole.headers.get("last-modified"),
+    new Date(written).toUTCString(),
+  );
+  assertEquals(whole.headers.get("cache-control"), "private, no-cache");
+  const tag = whole.headers.get("etag")!;
+  assert(tag.startsWith('W/"'), tag);
+  const again = await get(at(mediaBase, "renders/take a.mp4"), {
+    "if-none-match": tag,
+  });
+  assertEquals(again.status, 304);
+  assertEquals(await again.text(), "");
+  const changed = await get(at(mediaBase, "renders/take a.mp4"), {
+    "if-none-match": 'W/"nope"',
+  });
+  assertEquals(changed.status, 200);
+  await changed.body?.cancel();
+
+  // How old it is, by helm's clock, and never its bytes: the page's script
+  // may read that much.
+  const infoBase = mediaBase.replace("/panel-media/", "/panel-info/");
+  const info = await get(at(infoBase, "renders/take a.mp4"), {
+    "sec-fetch-site": "cross-site",
+  });
+  assertEquals(info.status, 200);
+  assertEquals(info.headers.get("access-control-allow-origin"), "null");
+  assertEquals(info.headers.get("cache-control"), "no-store");
+  assertEquals(await info.json(), {
+    mtime: written,
+    size: 1000,
+    now: clock.now,
+  });
+  // Rewritten, it says so.
+  const rewritten = new Date(written + 90_000);
+  await Deno.utime(join(dir, "renders/take a.mp4"), rewritten, rewritten);
+  const fresher = await get(at(infoBase, "renders/take a.mp4"));
+  assertEquals((await fresher.json()).mtime, rewritten.getTime());
+  // The same refusals as for the file itself, in one answer.
+  await gone(at(infoBase, "renders/nothing.mp4"));
+  await gone(at(infoBase, join(elsewhere, "other.mp4")));
+  await gone(at(infoBase, "notes.mp4"));
+  await gone(at(`/panel-info/${panel}/nope`, "renders/take a.mp4"));
+  await gone(
+    at(`/panel-info/${otherPanel}/${mediaBase.split("/").at(-1)}`, "other.mp4"),
+  );
 
   // Ranges, as a player seeking asks.
   const range = async (value: string) => {

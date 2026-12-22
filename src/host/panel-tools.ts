@@ -124,15 +124,17 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   'helm-choices takes "model": a path, to pick between variants. A page ' +
   'may also import * as THREE from "three" (and "three/addons/...") and ' +
   "fetch(helm.file(path)) a declared file itself. " +
-  '<helm-live src="live/frame.jpg" every="2s" stale="30s"> shows a feed ' +
-  "your background process keeps writing (an image, or a .json file you " +
-  "declared, read into its `data` with a data event) with its true age " +
-  "from the file's mtime: LIVE while younger than stale, then Stale with " +
-  "how long ago it was last written, dimmed. Use it for any camera or " +
+  '<helm-live src="live/frame.jpg" stale="30s"> shows a feed your ' +
+  "background process keeps writing (an image, or a .json file you " +
+  "declared, read into its `data` with a data event) by its true age from " +
+  'the file\'s mtime: LIVE while written within the last 3 s (live="10s" ' +
+  "for a slower feed), Paused past that, then Stale past stale, dimmed. " +
+  "Use it for any camera or " +
   'status feed, never a LIVE badge or a "now" of your own (a page knows ' +
   "only when it fetched, not when the file was written), and have the " +
-  "writer rewrite or touch the file at least that often, so a writer that " +
-  "died shows as stale; helm.fileInfo(path) gives {mtime, size, now} by " +
+  "writer rewrite or touch the file more often than live, so it stays " +
+  "LIVE while it works and a writer that died shows as stale; " +
+  "helm.fileInfo(path) gives {mtime, size, now} by " +
   "helm's clock. " +
   "Each part has `value` and fires `change`. A panel can be just these, " +
   "with a line of text.";

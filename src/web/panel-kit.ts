@@ -1010,16 +1010,21 @@ const SCRIPT = String.raw`
   }
 
   /**
-   * <helm-live src="live/frame.jpg" every="2s" stale="30s">: a feed that an
-   * agent's background process keeps writing, shown with its true age. It
-   * asks helm when the file was last written (helm.fileInfo, by helm's own
-   * clock), loads it again only when that changes, and says how old it is:
-   * "LIVE · 4 s ago" while younger than stale, then "Stale · last frame
-   * 1 h 10 m ago", dimmed, so a writer that died never passes for live. An
+   * <helm-live src="live/frame.jpg" every="1s" live="3s" stale="30s">: a
+   * feed that an agent's background process keeps writing, shown by its
+   * true age. It asks helm when the file was last written (helm.fileInfo,
+   * by helm's own clock), loads it again only when that changes, and shows
+   * one of three calm states, none of which ticks by the second:
+   * "● LIVE" while the file was written within live; "Paused" past that
+   * (with "· last frame 2 min ago", in whole minutes, once a minute old);
+   * and past stale, "Stale · last frame 1 h 10 min ago", the image
+   * dimmed, so a writer that died never passes for live. LIVE is judged on
+   * helm's answers alone, and is given up only when two answers in a row
+   * are older than live, so a writer every second or two never flaps. An
    * image is shown; a .json file (or kind="json") is read, as a declared
    * file, into its data property, with a "data" event each time it changes.
-   * It asks nothing while the page is not on screen. Its stale property, and
-   * a change event when that flips, let the page react.
+   * It asks nothing while the page is not on screen. Its live and stale
+   * properties, and a change event when either flips, let the page react.
    */
   const duration = (text, fallback) => {
     const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$/.exec(text || "");
@@ -1027,15 +1032,16 @@ const SCRIPT = String.raw`
     const unit = { ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] || "s"];
     return Number(match[1]) * unit;
   };
+  /** An age in whole minutes or coarser: it changes once a minute at most. */
   const ago = (ms) => {
-    const s = Math.max(0, Math.round(ms / 1000));
-    if (s < 60) return s + " s";
-    const m = Math.floor(s / 60);
-    if (m < 60) return m + " m";
+    const m = Math.floor(Math.max(0, ms) / 60000);
+    if (m < 1) return "under a minute ago";
+    if (m < 60) return m + " min ago";
     const h = Math.floor(m / 60);
-    if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " m" : "");
+    if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " min" : "") +
+      " ago";
     const d = Math.floor(h / 24);
-    return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
+    return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "") + " ago";
   };
   class Live extends HTMLElement {
     connectedCallback() {
@@ -1057,6 +1063,8 @@ const SCRIPT = String.raw`
         this.prepend(this.stage);
         this.mtime = null;
         this.stale = false;
+        this.live = false;
+        this.over = 0;
         this.data = undefined;
         this.onVisible = () => {
           if (!document.hidden) this.poll();
@@ -1072,7 +1080,10 @@ const SCRIPT = String.raw`
       clearTimeout(this.timer);
     }
     get every() {
-      return Math.max(500, duration(this.getAttribute("every"), 2000));
+      return Math.max(500, duration(this.getAttribute("every"), 1000));
+    }
+    get liveFor() {
+      return duration(this.getAttribute("live"), 3000);
     }
     get staleAfter() {
       return duration(this.getAttribute("stale"), 30000);
@@ -1090,6 +1101,9 @@ const SCRIPT = String.raw`
         this.polling = true;
         try {
           await this.fetchInfo();
+        } catch (error) {
+          console.error("helm-live: could not ask about " +
+            this.getAttribute("src"), error);
         } finally {
           this.polling = false;
         }
@@ -1103,15 +1117,23 @@ const SCRIPT = String.raw`
       const info = await helm.fileInfo(src);
       if (!info || typeof info.mtime !== "number") {
         this.missing = true;
+        this.over = 2;
         this.draw();
         return;
       }
+      const first = this.asked === undefined;
       this.missing = false;
       this.serverNow = info.now;
       this.asked = performance.now();
       const changed = info.mtime !== this.mtime || info.size !== this.size;
       this.mtime = info.mtime;
       this.size = info.size;
+      // LIVE is judged on answers alone, not on the age counted between
+      // them, and dropped only on the second old answer in a row (or the
+      // first, for a feed already old when the page opens).
+      this.over = info.now - info.mtime <= this.liveFor
+        ? 0
+        : first ? 2 : this.over + 1;
       if (changed) await this.load(src);
       this.draw();
     }
@@ -1136,29 +1158,41 @@ const SCRIPT = String.raw`
     draw() {
       const age = this.age;
       const what = this.kind === "image" ? "frame" : "update";
-      let stale;
+      let stale, live = false, text;
       if (this.missing || age === null) {
         stale = true;
-        this.badge.textContent = this.missing === undefined
+        text = this.missing === undefined
           ? "…"
           : this.mtime === null ? "No feed" : "Feed gone · last " + what +
-            " " + ago(age ?? 0) + " ago";
+            " " + ago(age ?? 0);
       } else {
         stale = age > this.staleAfter;
-        const live = this.getAttribute("label") || "LIVE";
-        this.badge.textContent = stale
-          ? "Stale · last " + what + " " + ago(age) + " ago"
-          : "● " + live + " · " + ago(age) + " ago";
+        // An answer that never came (helm unreachable) ends LIVE too.
+        const silent = performance.now() - this.asked >
+          2 * Math.max(this.liveFor, this.every) + 1000;
+        live = !stale && this.over < 2 && !silent;
+        text = live
+          ? "● " + (this.getAttribute("label") || "LIVE")
+          : (stale ? "Stale" : "Paused") +
+            (stale || age >= 60000 ? " · last " + what + " " + ago(age) : "");
       }
-      // Not "stale": that attribute is the limit the agent set.
+      if (this.badge.textContent !== text) this.badge.textContent = text;
+      // Not "stale" or "live": those attributes are the limits the agent set.
       this.toggleAttribute("data-stale", stale);
-      if (stale !== this.stale) {
+      this.toggleAttribute("data-live", live);
+      if (stale !== this.stale || live !== this.live) {
         this.stale = stale;
+        this.live = live;
         this.dispatchEvent(new Event("change", { bubbles: true }));
       }
     }
     get value() {
-      return { mtime: this.mtime, age: this.age, stale: this.stale };
+      return {
+        mtime: this.mtime,
+        age: this.age,
+        live: this.live,
+        stale: this.stale,
+      };
     }
   }
 
@@ -1184,7 +1218,7 @@ helm-live {
   border-radius: 4px; background: #c62828; color: #fff;
   font: 600 11.5px system-ui, sans-serif; font-variant-numeric: tabular-nums;
   white-space: nowrap; }
-helm-live[data-stale] .hk-live-badge { background: #444c; color: #fff; }
+helm-live:not([data-live]) .hk-live-badge { background: #444c; color: #fff; }
 helm-live[data-stale] .hk-live-img { opacity: .45; filter: grayscale(1); }
 .hk-model { border: 1px solid var(--line); border-radius: 8px;
   overflow: hidden; color: var(--muted); font-size: 12.5px; }

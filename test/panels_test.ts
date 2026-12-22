@@ -175,13 +175,29 @@ Deno.test("a panel's page gets helm's bridge first, without quirks mode", () => 
   assertStringIncludes(PANEL_CSP, "default-src 'none'");
 });
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-
 /** The texts the agent was given, in order, after its first prompt. */
 function prompts(driver: FakeDriver, id: string): string[] {
   return driver.calls.flatMap((call) =>
     call.method === "prompt" && call.id === id ? [call.input.text] : []
   );
+}
+
+/**
+ * The text of the agent's next prompt, the one after the `seen` it had: a
+ * message reaches the agent a step after the act that sent it, later on a busy
+ * machine, so wait for it rather than for a time.
+ */
+async function nextPrompt(
+  driver: FakeDriver,
+  id: string,
+  seen: number,
+): Promise<string> {
+  const deadline = Date.now() + 8_000;
+  while (prompts(driver, id).length <= seen) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting: a prompt");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return prompts(driver, id)[seen];
 }
 
 function openedId(text: string): string {
@@ -203,6 +219,7 @@ Deno.test("an open panel stays up while the agent works, and each send reaches i
   assertEquals(host.openPanels().map((panel) => panel.id), [panelId]);
   assertEquals(host.panelHtml(panelId), PAGE);
 
+  let seen = prompts(driver, id).length;
   const sent = await host.execute({
     id: "send-1",
     kind: "panel-send",
@@ -213,8 +230,7 @@ Deno.test("an open panel stays up while the agent works, and each send reaches i
     note: "tests before docs",
   });
   assertEquals(sent.status, "succeeded", JSON.stringify(sent));
-  await settle();
-  const said = prompts(driver, id).at(-1)!;
+  const said = await nextPrompt(driver, id, seen++);
   assertStringIncludes(
     said,
     '[helm panel] The user sent from your panel "Priorities"',
@@ -231,8 +247,10 @@ Deno.test("an open panel stays up while the agent works, and each send reaches i
     panelId,
     note: "actually, docs too",
   });
-  await settle();
-  assertStringIncludes(prompts(driver, id).at(-1)!, "sent nothing from it");
+  assertStringIncludes(
+    await nextPrompt(driver, id, seen),
+    "sent nothing from it",
+  );
   assertEquals(host.openPanels()[0].sends.length, 2);
   // An empty send is refused.
   const empty = await host.execute({
@@ -294,6 +312,7 @@ Deno.test("when the user closes an open panel the agent is told, and a send to i
   const panelId = openedId(
     (await driver.tool(id, "open_panel", { title: "Board", html: PAGE })).text,
   );
+  const seen = prompts(driver, id).length;
   const closed = await host.execute({
     id: "close",
     kind: "panel-close",
@@ -302,9 +321,8 @@ Deno.test("when the user closes an open panel the agent is told, and a send to i
     panelId,
   });
   assertEquals(closed.status, "succeeded", JSON.stringify(closed));
-  await settle();
   assertStringIncludes(
-    prompts(driver, id).at(-1)!,
+    await nextPrompt(driver, id, seen),
     'The user closed your panel "Board"',
   );
   const late = await host.execute({

@@ -105,7 +105,17 @@ async function rig() {
 }
 
 const openedId = (text: string) => /id (\S+?)[,.]/.exec(text)![1];
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+/**
+ * Waits until `check` holds: what an agent's call starts lands a step or more
+ * later, and later still on a busy machine, so wait for it, not for a time.
+ */
+async function until(check: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 Deno.test("a panel opened from a path is read again each time its page is served, with no call of the agent's", async () => {
   const r = await rig();
@@ -364,7 +374,8 @@ Deno.test("another page is served only from under the panel's root, inside the s
     title: "W",
     html_path: "site/home.html",
   });
-  await settle();
+  // It reads its page before it holds, so it is held a step or more later.
+  await until(() => r.host.pendingHeldActs().length > 0, "the held panel");
   const [act] = r.host.pendingHeldActs();
   assertEquals(await r.host.panelPage(act.id), "<p>home</p>");
   assertEquals(await r.host.panelPage(act.id, "docs/deep.html"), undefined);
@@ -382,7 +393,12 @@ Deno.test("a send from a live panel says which page it came from", async () => {
     (await r.tool("open_panel", { title: "Site", html_path: "site/home.html" }))
       .text,
   );
+  const prompts = () =>
+    r.driver.calls.flatMap((call) =>
+      call.method === "prompt" && call.id === r.id ? [call.input.text] : []
+    );
   const send = async (page?: string) => {
+    const seen = prompts().length;
     const sent = await r.host.execute({
       id: crypto.randomUUID(),
       kind: "panel-send",
@@ -393,10 +409,8 @@ Deno.test("a send from a live panel says which page it came from", async () => {
       ...(page ? { page } : {}),
     });
     assertEquals(sent.status, "succeeded", JSON.stringify(sent));
-    await settle();
-    return r.driver.calls.flatMap((call) =>
-      call.method === "prompt" && call.id === r.id ? [call.input.text] : []
-    ).at(-1)!;
+    await until(() => prompts().length > seen, "the send's prompt");
+    return prompts()[seen];
   };
   assertStringIncludes(
     await send("docs/part-2.html?v=3"),

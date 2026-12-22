@@ -183,7 +183,6 @@ function itemRow(item: OverviewBoardItem): TemplateResult {
 
 function sectionRow(
   section: OverviewBoardSection,
-  index: number,
   open: Set<string>,
   toggle: (key: string) => void,
 ): TemplateResult {
@@ -261,9 +260,7 @@ export function boardSection(
         `
         : nothing}
       <ul class="board-sections">
-        ${board.sections.map((section, index) =>
-          sectionRow(section, index, open, toggle)
-        )}
+        ${board.sections.map((section) => sectionRow(section, open, toggle))}
       </ul>
       ${board.next.length > 0
         ? html`

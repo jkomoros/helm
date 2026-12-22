@@ -113,6 +113,11 @@ import {
 import { Instance } from "./instance.ts";
 import { hasIdentity, type InstanceIdentity } from "../shared/instance.ts";
 import {
+  familyAlias,
+  familyOf,
+  offeredModel,
+} from "../shared/offered-model.ts";
+import {
   BURN_KINDS as METERED_KINDS,
   CARRY_ON_TEXT,
   Coordinator,
@@ -7465,7 +7470,9 @@ export class AgentHost implements HostApi {
     if (!this.#pool.hasModels(profile)) {
       await this.#refreshModels(provider, profile);
     }
-    const model = this.#pool.models(profile)?.find((model) => model.id === id);
+    // An alias one profile lists and another does not resolves to the
+    // family's full id there (`offeredModel`).
+    const model = offeredModel(this.#pool.models(profile) ?? [], id);
     if (!model) {
       throw new CommandError(
         "model-not-offered",
@@ -7473,6 +7480,18 @@ export class AgentHost implements HostApi {
       );
     }
     return model;
+  }
+
+  /**
+   * Lists the models of each of the provider's profiles not yet asked, so a
+   * session on a named model is placed where it is offered.
+   */
+  async #knowModels(provider: ProviderId): Promise<void> {
+    await Promise.all(
+      this.#profiles(provider).filter((profile) =>
+        !this.#pool.hasModels(profile)
+      ).map((profile) => this.#refreshModels(provider, profile)),
+    );
   }
 
   #requireSucceeded(result: CommandExecutionResult): void {
@@ -8986,6 +9005,7 @@ export class AgentHost implements HostApi {
         if (refusal) throw new CommandError("workspace-headroom", refusal);
       }
     } else {
+      if (command.model) await this.#knowModels(provider);
       const picked = this.#pool.pickStartProfile(provider, {
         model: command.model,
         ...(role === "claims" ? {} : { workspace }),
@@ -9268,10 +9288,18 @@ export class AgentHost implements HostApi {
     const offered = this.#pool.models(parent.profile) ?? [];
     // A session's model is kept as the provider reports it, which is the
     // full id and not always the one it is chosen by.
-    const own = offered.find((model) =>
-      model.id === parent.model || model.resolved === parent.model
-    )?.id;
-    if (!asked || asked === parent.model || asked === own) {
+    // A bare family alias (`fable`) is passed on as the full id it stands
+    // for, which another account may list where it lacks the alias.
+    const listed = parent.model
+      ? offeredModel(offered, parent.model)
+      : undefined;
+    const own = listed && familyAlias(listed.id) && listed.resolved
+      ? listed.resolved
+      : listed?.id;
+    if (
+      !asked || asked === parent.model || asked === own ||
+      asked === listed?.id
+    ) {
       return own ? { model: own } : {};
     }
     const cost = (id: string | null) => {
@@ -9287,7 +9315,7 @@ export class AgentHost implements HostApi {
       // Only the user gives a session a costlier model: held for their yes.
       return {
         model: asked,
-        costlier: { model: asked, over: own ?? parent.model },
+        costlier: { model: asked, over: listed?.id ?? parent.model },
       };
     }
     return { model: asked };
@@ -9348,6 +9376,7 @@ export class AgentHost implements HostApi {
     if (pin) {
       profile = pin.profile;
     } else {
+      if (model) await this.#knowModels(provider);
       const picked = this.#pool.pickStartProfile(provider, {
         model,
         workspace: workspaceOf(parent),
@@ -9413,13 +9442,24 @@ export class AgentHost implements HostApi {
       );
     } catch (error) {
       if (error instanceof CommandError) {
-        const offered = error.code === "model-not-offered"
-          ? ` Offered: ${
-            (this.#pool.models(profile) ?? []).map((model) => model.id)
-              .join(", ")
-          }.`
-          : "";
-        throw new BusError(error.message + offered);
+        if (error.code === "model-not-offered") {
+          // Picked where it is offered when any account offers it, so none
+          // does: say what to pass instead.
+          const offered = this.#pool.models(profile) ?? [];
+          const family = model ? familyOf(model) : null;
+          const instead = (family ? offeredModel(offered, family) : null) ??
+            offered.find((each) => each.default) ?? offered[0];
+          throw new BusError(
+            `no ${PROVIDERS[provider].label} account offers model ${model}.` +
+              (instead
+                ? ` Leave \`model\` out, or pass model: ${instead.id}.`
+                : "") +
+              ` Offered on ${profile}: ${
+                offered.map((each) => each.id).join(", ")
+              }.`,
+          );
+        }
+        throw new BusError(error.message);
       }
       // The session exists and did not start: say so, since it is listed
       // and counted, and a message to it tries again.
@@ -10243,11 +10283,9 @@ export class AgentHost implements HostApi {
       // The session's own model, unless the new login is known not to offer
       // it: then the provider chooses, and reports what it chose.
       const offered = this.#pool.models(profile);
-      model = !offered || offered.some((each) =>
-          each.id === session.model || each.resolved === session.model
-        )
+      model = !offered || !session.model
         ? session.model
-        : null;
+        : offeredModel(offered, session.model)?.id ?? null;
     }
 
     // One stopped for spending usage credits stays stopped where it spends
@@ -11472,9 +11510,9 @@ export class AgentHost implements HostApi {
     this.#requireNotClaims(role);
     const model = await this.#requireModel(provider, profile, id);
     this.#requireSucceeded(
-      await this.#driverFor(provider).setModel(sessionId, id),
+      await this.#driverFor(provider).setModel(sessionId, model.id),
     );
-    this.#updateSession(sessionId, { model: id }, false);
+    this.#updateSession(sessionId, { model: model.id }, false);
     this.#append(
       sessionId,
       helmEvent("helm.model", "system", `Model: ${model.label}`, {

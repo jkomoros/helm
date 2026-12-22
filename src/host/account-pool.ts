@@ -9,6 +9,7 @@
  */
 
 import { expandHome } from "../config.ts";
+import { offeredModel } from "../shared/offered-model.ts";
 import { DEFAULT_TOP_TIER, isTopTier } from "../shared/top-tier.ts";
 import { blockedUntil, chooseProfile, shortRisk } from "../shared/usage.ts";
 import { codexWindows } from "./codex-driver.ts";
@@ -178,7 +179,20 @@ export class AccountPool {
       !targeted.has(profile) && this.everyday(profile) &&
       !this.#signedOut.has(profile) && this.blockedUntil(profile) === null
     );
-    const candidates = targeted.size > 0 && others.length > 0 ? others : all;
+    const usable = targeted.size > 0 && others.length > 0 ? others : all;
+    // A model named goes to an account that offers it, where one does: a
+    // profile whose models are not yet known may. Where none does, the pick
+    // stands, and starting refuses with what is offered.
+    // Spreading away from targeted accounts gives way to that.
+    const model = options.model;
+    const offers = (profile: string) => {
+      if (!model) return true;
+      const models = this.#models.get(profile);
+      return !models || offeredModel(models, model) !== undefined;
+    };
+    const offering = [usable, others, all].map((each) => each.filter(offers))
+      .find((each) => each.length > 0);
+    const candidates = offering ?? usable;
     const limits = this.limits();
     const activeByProfile = this.#port.activeByProfile?.();
     const minHeadroom = options.workspace

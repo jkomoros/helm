@@ -4,6 +4,7 @@
  */
 
 import { type HeldProposal, parseProposal } from "../host/proposal.ts";
+import { AUTO_REVIEW_DONE, autoReviewLine } from "./auto-review.ts";
 import { parkedUntilLabel } from "./park-time.ts";
 import {
   acpAct,
@@ -1080,6 +1081,16 @@ export class Transcript {
         // A retry is Codex coping; the turn's end says if it did not.
         if (params.willRetry === true) note(`${message} (retrying)`);
         else note(message, "error");
+        return;
+      }
+      case AUTO_REVIEW_DONE: {
+        const line = autoReviewLine(codexParams(native) ?? {});
+        if (line) note(line.text, line.refused ? "error" : "muted");
+        return;
+      }
+      case "guardianWarning": {
+        const message = codexParams(native)?.message;
+        if (typeof message === "string" && message) note(message, "error");
         return;
       }
       case "item/completed":

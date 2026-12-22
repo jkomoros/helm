@@ -275,6 +275,9 @@ Deno.test("a session starts a thread in its mode and sends the first turn", asyn
     cwd: "/work",
     sandbox: "workspace-write",
     approvalPolicy: "on-request",
+    // Codex's own auto-review answers escalations in auto, as Claude's
+    // classifier does in Claude's.
+    approvalsReviewer: "auto_review",
     model: "gpt-6-astra",
   });
   assertEquals(server.sent("turn/start")[0].params, {
@@ -320,6 +323,11 @@ Deno.test("each mode is Codex's own preset; full access only when allowed", asyn
   assertEquals(
     params.map((p) => (p as Record<string, unknown>).approvalPolicy),
     ["never", "on-request"],
+  );
+  // Read only is the human's to answer, whatever the profile's config says.
+  assertEquals(
+    params.map((p) => (p as Record<string, unknown>).approvalsReviewer),
+    ["user", "user"],
   );
   const refused = await rig().driver.startSession("s3", {
     ...context,
@@ -392,6 +400,7 @@ Deno.test("a released session resumes its thread, in a mode changed meanwhile", 
     cwd: "/work",
     sandbox: "danger-full-access",
     approvalPolicy: "never",
+    approvalsReviewer: "user",
     excludeTurns: true,
   });
   await driver.stop();

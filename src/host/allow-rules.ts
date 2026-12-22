@@ -118,6 +118,43 @@ export function prefixWords(prefix: string): Words | null {
   return words.length > 0 ? words : null;
 }
 
+/** Shells a command may be handed to as a script. */
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+
+/** Whether `word` names a shell, by itself or by its path. */
+function isShell(word: string): boolean {
+  return SHELLS.has(word.slice(word.lastIndexOf("/") + 1));
+}
+
+/** The flags that hand a shell its script, with a login shell's or not. */
+const SCRIPT_FLAGS = ["-c", "-lc", "-cl", "-l -c"];
+
+/**
+ * The parts of `command`, with a shell's script read in its place: Codex
+ * runs every command as `/bin/zsh -lc '<command>'`, and a rule is for the
+ * command, not for the shell. Null as `commandParts` is, or when the script
+ * itself cannot be read.
+ */
+export function scriptParts(command: string, depth = 0): Words[] | null {
+  const parts = commandParts(command);
+  if (!parts || parts.length !== 1 || depth > 3) return parts;
+  const [words] = parts;
+  if (words.length < 3 || !isShell(words[0])) return parts;
+  const flags = words.slice(1, -1).join(" ");
+  if (!SCRIPT_FLAGS.includes(flags)) return parts;
+  return scriptParts(words[words.length - 1], depth + 1);
+}
+
+/**
+ * Whether a rule's words would cover any command at all: a shell and its
+ * flags alone, before the script (`/bin/zsh`, `bash -c`), which Codex's
+ * wrapper would make every command begin with.
+ */
+function coversAnything(words: Words): boolean {
+  return isShell(words[0]) &&
+    words.slice(1).every((word) => word.startsWith("-"));
+}
+
 /** `path` made absolute against `from`, with `.` and `..` resolved. */
 function resolvePath(
   path: string,
@@ -166,12 +203,14 @@ export function allowedBy(
   where: Where,
 ): AllowRule | null {
   if (provider === "claude") return null;
-  const parts = commandParts(command);
+  const parts = scriptParts(command);
   if (!parts || parts.length === 0) return null;
   const mine = rules.flatMap((rule) => {
     if (rule.provider !== provider) return [];
     const words = prefixWords(rule.prefix);
-    return words ? [{ rule, words }] : [];
+    // A rule saved for a shell alone, before helm read the script, would
+    // let anything through: it covers nothing.
+    return words && !coversAnything(words) ? [{ rule, words }] : [];
   });
   let dir = where.cwd;
   let used: AllowRule | null = null;
@@ -212,7 +251,7 @@ export function suggestRule(
   command: string,
   where: Where,
 ): RuleSuggestion | null {
-  const parts = commandParts(command);
+  const parts = scriptParts(command);
   if (!parts) return null;
   let dir = where.cwd;
   for (const words of parts) {
@@ -255,6 +294,12 @@ export function checkRule(prefix: string, directory: string | null): void {
     );
   }
   if (words[0] === "cd") throw new Error("A rule cannot be for cd.");
+  if (coversAnything(words)) {
+    throw new Error(
+      "A rule for a shell alone would allow every command: give the " +
+        "command it runs.",
+    );
+  }
   if (directory !== null && !directory.startsWith("/")) {
     throw new Error("Give an absolute directory.");
   }

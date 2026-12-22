@@ -191,6 +191,26 @@ browser or loses it (the grant taken back, archived, or a restart of helm, which
 ends Chrome and the lease). The need is worked out from the session's log and
 the browser's lease, never held in memory alone (`docs/primitives.md`, 1).
 
+### A wait on the page
+
+Rather than wait for the hand-back, an agent can park beside it on the page
+itself: `{"kind": "browser", "selector": "#account-menu", "url"?: ...}`
+(`park_until`, docs/self-park.md), which wakes it as soon as the tab shows the
+user has signed in, while they may still hold the browser. It is refused to a
+session that does not hold the browser, and on a selector Chrome will not take.
+
+helm looks at the tab the session holds, on each load or navigation of it and
+every 5 s while such a wait is open, by `DOM.getDocument` at depth 1 and
+`DOM.querySelector`: the same commands as the focus hint, which inject nothing
+into the page and need no `DOM.enable`. No script runs in the page and no
+mutation observer is put there: a watch of that kind is just what a page can
+tell from an automation library (above, "What a page sees"), so a change between
+loads is seen within the 5 s. Only whether an element matches is read, never
+what it holds or what a field says. It is helm's own look, not the agent's tool,
+so it runs while the user holds the browser; the wake says the site (scheme and
+host) and the selector, never the path or the query. A wait whose session no
+longer holds the browser fires, saying so.
+
 ## In the page
 
 The header menu's **Browser** opens the tab in helm's page

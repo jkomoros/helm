@@ -109,6 +109,7 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `ref-changed`   | `ref` (one a configured reader reads)             | its `follow`, pushed; else its output vs. a park-time digest             | at once; else every 5 min |
 | `text`          | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                                         | every `every` hours       |
 | `helm`          | `action`, and its target (below)                  | the state the user's commands change                                     | at once                   |
+| `browser`       | `selector`, `present?` (default true), `url?`     | the tab of helm's browser the session holds (docs/browser.md)            | on each load; every 5 s   |
 
 A `user` condition is the user's to do now: Needs you lists the session at once.
 For a step they cannot do until something else happens ("once the app's release
@@ -162,6 +163,13 @@ over and the user does not have the browser, and fires when the session no
 longer holds the browser, as after a restart. Beside it, while a hand-over is
 open, a condition with a card of its own (`user`, another helm action) is
 refused, since that card would replace the hand-over's Take over.
+
+`browser` waits on the page in helm's browser that the session holds: met when
+it has an element matching `selector` (or, with `present: false`, has none), on
+an address matching `url` if one is given (a part of the address, or a glob in
+which only `*` is wild). Its use is "wake me once the user has signed in",
+beside `browser-returned` after a hand-over, so it is looked at while the user
+holds the browser too. See docs/browser.md, "A wait on the page".
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

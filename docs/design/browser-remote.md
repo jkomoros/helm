@@ -327,7 +327,9 @@ it ships:
   hand-back, any window still open but the tab is closed, and its closure
   confirmed, before the lease goes back (layer 1). The session goes on with the
   one tab it knows and its site guard. A popup kept open, and its `opener`, are
-  what a human's Chrome would show the page anyway.
+  what a human's Chrome would show the page anyway. A popup a page opens while a
+  session holds the browser was closed at first; it is now kept for the human
+  too, shown to nobody until they take over (`docs/browser.md`, "Authority").
 - **File pickers** (a later slice). `Page.setInterceptFileChooserDialog` while
   the human holds; the view offers the phone's own file picker, the file travels
   over the socket into a temporary file outside the profile, and

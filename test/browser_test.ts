@@ -1673,18 +1673,20 @@ Deno.test("a session kept to sites is stopped on the network, wherever the tab w
   }
 });
 
-Deno.test("a window a page opens while a session holds the browser is closed", async () => {
+Deno.test("a window a page opens with no opener, or past the most kept, is closed while a session holds the browser", async () => {
   const chrome = fakeChrome();
   const browser = browserOn(chrome);
   try {
     const tools = toolsFor(browser, "one");
     await tools.get("browser_snapshot")!.run({});
+    // Opened by something that is not the tab, nor a window it opened.
     chrome.emit("Target.targetCreated", {
-      targetInfo: { targetId: "popup", type: "page", openerId: "tab" },
+      targetInfo: { targetId: "stray", type: "page", openerId: "elsewhere" },
     });
     await until(() => chrome.methods().includes("Target.closeTarget"));
     const told = await tools.get("browser_snapshot")!.run({});
-    assert(told.text.includes("opened a new window"));
+    assert(told.text.includes("opened a new window"), told.text);
+    assertNothingForbidden(chrome);
   } finally {
     await browser.close();
   }
@@ -2222,13 +2224,144 @@ Deno.test("a window a page opens while the user holds the browser is kept, shown
       ),
       after.text,
     );
-    // Once the user has let go, a window the page opens is closed again.
+    // Once the user has let go, a window the page opens is kept for them
+    // again, not shown to the session, and closed as the tab moves on.
     open("third");
     await until(() =>
-      chrome.sent.some(({ method, params }) =>
-        method === "Target.closeTarget" && params.targetId === "third"
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "third-session"
       )
     );
+    await tools.get("browser_navigate")!.run({ url: "https://example.com/" });
+    assert(
+      chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "third"
+      ),
+    );
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a sign-in window a page opens while a session holds the browser is kept for the user, shown when they take over", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    const view = viewOf(browser);
+    await until(() => chrome.methods().includes("Page.startScreencast"));
+
+    // The session clicks "Sign in"; the page opens its popup.
+    open("popup");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "popup-session"
+      )
+    );
+    assert(!chrome.methods().includes("Target.closeTarget"), "kept");
+    // Nobody but the user sees it: not cast, not in any view's strip.
+    assert(
+      !chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.startScreencast" && sessionId === "popup-session"
+      ),
+    );
+    assertEquals(view.states.at(-1)?.windows, []);
+    // The agent is told, once, and still works in the tab.
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(!told.isError, told.text);
+    assert(
+      told.text.includes(
+        "(on https://accounts.example), which helm keeps " +
+          "for the user",
+      ),
+      told.text,
+    );
+    assert(told.text.includes("browser_hand_over"), told.text);
+    const again = await tools.get("browser_snapshot")!.run({});
+    assert(!again.text.includes("keeps for the user"), again.text);
+
+    // The user takes over: the window is what they see.
+    await view.viewer.takeOver();
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "popup-session"
+    );
+    assertEquals(view.states.at(-1)?.windows, [
+      { id: "tab", tab: true, label: "Tab", shown: false },
+      { id: "popup", tab: false, label: "Sign in", shown: true },
+    ]);
+    view.viewer.input({ kind: "text", text: "alice" });
+    await until(() => chrome.methods().includes("Input.insertText"));
+    assertEquals(
+      lastSent(chrome, "Input.insertText")?.sessionId,
+      "popup-session",
+    );
+
+    // The provider closes it: back to the tab, which the page signed in.
+    windows.delete("popup");
+    chrome.emit("Target.targetDestroyed", { targetId: "popup" });
+    assertEquals(view.states.at(-1)?.windows, []);
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "tab-session"
+    );
+    await view.viewer.handBack();
+    assert(
+      !chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "popup"
+      ),
+      "never closed by helm",
+    );
+    const after = await tools.get("browser_snapshot")!.run({});
+    assert(after.text.startsWith("The user handed the browser back."));
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("windows kept for the user go when the tab moves on or the session lets go, and at most two are kept", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  const closed = (id: string) =>
+    chrome.sent.some(({ method, params }) =>
+      method === "Target.closeTarget" && params.targetId === id
+    );
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+
+    // One that closes by itself before the agent looks (a sign-in that
+    // needed nobody) is told as such.
+    open("quick");
+    windows.delete("quick");
+    chrome.emit("Target.targetDestroyed", { targetId: "quick" });
+    const quick = await tools.get("browser_snapshot")!.run({});
+    assert(quick.text.includes("closed by itself"), quick.text);
+
+    open("a");
+    open("b");
+    open("c");
+    await until(() => closed("c"));
+    assert(!closed("a") && !closed("b"));
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("at most 2"), told.text);
+
+    // Going elsewhere closes them, and sees them gone.
+    await tools.get("browser_navigate")!.run({ url: "https://example.com/x" });
+    assert(closed("a") && closed("b"));
+    assertEquals(windows.size, 0);
+
+    // Letting go closes one too.
+    open("d");
+    await until(() =>
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "d-session"
+      )
+    );
+    await tools.get("browser_release")!.run({});
+    assert(closed("d"));
+    assertEquals(windows.size, 0);
     assertNothingForbidden(chrome);
   } finally {
     await browser.close();

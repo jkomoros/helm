@@ -825,24 +825,38 @@ it when the file was written.
   or a file its agent declared, under exactly those rules (`host.panelMedia`,
   then `host.panelFile`), and answers with those three numbers only, never the
   file's bytes.
-- **`<helm-live src every? stale? kind? label? alt?>`** (`Live` in
-  `src/web/panel-kit.ts`). Every `every` (default `2s`) it asks the file's info,
+- **`<helm-live src every? live? stale? kind? label? alt?>`** (`Live` in
+  `src/web/panel-kit.ts`). Every `every` (default `1s`) it asks the file's info,
   and loads the file again only when its mtime or size changed. An image is
-  shown with a badge: `● LIVE · 4 s ago` while the file is younger than `stale`
-  (default `30s`), then `Stale · last frame 1 h 10 m ago` on grey, the image
-  dimmed and greyed, and the element gets a `data-stale` attribute. A `.json`
+  shown with a badge in one of three states, none of which counts seconds (a
+  healthy feed's age, ticking 1 s, 2 s, 1 s, read as trouble):
+  - **`● LIVE`**, on red, while the file was written within `live` (default
+    `3s`; set it longer for a slower feed, `live="15s"`). LIVE is judged on
+    helm's answers only, not on the age counted between them, and given up only
+    when two answers in a row are older than `live`, so a writer every second or
+    two never flaps; a writer that stops reads as not live within `live` plus
+    two `every`s. A page that opens on an old file is never LIVE at all, and
+    neither is one whose questions go unanswered.
+  - **`Paused`**, on grey, past `live` and within `stale`; once the file is a
+    minute old, `Paused · last frame 2 min ago`.
+  - **`Stale · last frame 1 h 10 min ago`**, on grey, past `stale` (default
+    `30s`), the image dimmed and greyed, and the element gets a `data-stale`
+    attribute.
+
+  An age is in whole minutes or coarser (`under a minute ago`, `2 min ago`,
+  `1 h 10 min ago`, `2 d 3 h ago`), so the badge changes at most once a minute
+  while not live. The element has a `data-live` attribute while LIVE. A `.json`
   file (or `kind="json"`), which the agent declares in `files`, is read into the
-  element's `data` property, with a `data` event each time it changes. The badge
-  ticks every second from helm's clock at the last answer. Nothing is asked
-  while the page is hidden; it asks at once when seen again. A file that goes
-  missing says "Feed gone"; one never there, "No feed". `value` is
-  `{mtime, age, stale}`, and `change` fires when `stale` flips. Durations take
-  `ms`, `s`, `m` or `h`.
+  element's `data` property, with a `data` event each time it changes. Nothing
+  is asked while the page is hidden; it asks at once when seen again. A file
+  that goes missing says "Feed gone"; one never there, "No feed". `value` is
+  `{mtime, age, live, stale}`, and `change` fires when `live` or `stale` flips.
+  Durations take `ms`, `s`, `m` or `h`.
 
 ```html
-<helm-live src="live/frame.jpg" every="2s" stale="30s"
+<helm-live src="live/frame.jpg" stale="30s"
   alt="Printer camera"></helm-live>
-<helm-live id="status" src="live/status.json" stale="1m"></helm-live>
+<helm-live id="status" src="live/status.json" live="10s" stale="1m"></helm-live>
 <script>
 document.getElementById("status").addEventListener("data", (event) => {
   /* event.detail is the parsed file */
@@ -852,10 +866,11 @@ document.getElementById("status").addEventListener("data", (event) => {
 
 **For the agent.** Never write a LIVE badge or a "now" of your own: a page knows
 when it fetched, not when the file was written. The file's mtime is the
-heartbeat: have the writer replace or touch the file at least as often as
-`stale`, so a writer that died or hung shows as stale. A writer with nothing new
-to write (a camera pointed at a still scene still writes frames; a status that
-did not change does not) touches the file anyway.
+heartbeat: have the writer replace or touch the file more often than `live` (3
+s, unless set), so it reads LIVE while it works, and a writer that died or hung
+shows as stale. A writer with nothing new to write (a camera pointed at a still
+scene still writes frames; a status that did not change does not) touches the
+file anyway.
 
 **What changes in what is trusted.** A page's script may now learn when a media
 file it may show was written, and its size, which before it could not read. Its

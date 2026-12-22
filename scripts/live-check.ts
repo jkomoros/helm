@@ -1,10 +1,11 @@
 // deno-lint-ignore-file no-explicit-any -- DevTools replies are untyped JSON
 /**
  * Checks `<helm-live>` (`docs/agent-panels.md`, step 13) in a real browser,
- * at a desktop's and a phone's size: a frame rewritten every half second
- * shows "LIVE" with its true age, and a status .json is read on each change;
- * left alone past `stale`, the badge says "Stale" with how long ago the file
- * was written, and the image dims; written again, it is live again. It runs
+ * at a desktop's and a phone's size: a frame rewritten every second shows a
+ * steady "● LIVE" (no age, no flapping, over 20 s), and a status .json is
+ * read on each change; left alone, it is "Paused" within 3-6 s, the image
+ * not dimmed, then past `stale` "Stale · last frame under a minute ago", and
+ * the image dims; written again, it is live again. It runs
  * a throwaway host with the fake driver (no agent, no quota) and a headless
  * Chrome on a profile of its own. The frames are made with ffmpeg.
  *
@@ -64,9 +65,8 @@ async function write() {
 await write();
 
 const PAGE = `<h3>Printer</h3>
-<helm-live id="cam" src="live/frame.jpg" every="500ms" stale="3s"
-  alt="Camera"></helm-live>
-<helm-live id="status" src="live/status.json" every="500ms" stale="3s">
+<helm-live id="cam" src="live/frame.jpg" stale="10s" alt="Camera"></helm-live>
+<helm-live id="status" src="live/status.json" stale="10s">
 </helm-live>
 <p id="layer"></p>
 <script>
@@ -81,6 +81,7 @@ cam.addEventListener("change", () => flips++);
 setInterval(() => parent.postMessage({ live: {
   badge: cam.querySelector(".hk-live-badge").textContent,
   stale: cam.hasAttribute("data-stale"),
+  live: cam.hasAttribute("data-live"),
   img: cam.querySelector("img").naturalWidth,
   opacity: getComputedStyle(cam.querySelector("img")).opacity,
   statusBadge: status.querySelector(".hk-live-badge").textContent,
@@ -188,8 +189,17 @@ const capture = async (name: string) => {
 
 const latest = async () => await evaluate("window.__live ?? null");
 const writing = (ms: number) => {
-  const timer = setInterval(() => write().catch(console.error), 500);
+  const timer = setInterval(() => write().catch(console.error), 1000);
   return sleep(ms).then(() => clearInterval(timer));
+};
+/** Every badge seen while `ms` passes, sampled four times a second. */
+const watch = async (ms: number) => {
+  const seen: any[] = [];
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    seen.push(await latest());
+    await sleep(250);
+  }
+  return seen;
 };
 
 try {
@@ -210,41 +220,77 @@ try {
       deviceScaleFactor: 1,
       mobile,
     });
-    await writing(3000);
-    const live: any = await latest();
+    // Warm up, then watch 20 s of a frame written every second.
+    let stop = writing(24000);
+    await sleep(4000);
+    const flipsBefore = (await latest())?.flips;
+    const seen = await watch(20000);
+    await stop;
+    const live: any = seen.at(-1);
     console.log(name, "writing", JSON.stringify(live));
+    const badges = [...new Set(seen.map((l) => l?.badge))];
     expect(
-      /^● LIVE · [0-2] s ago$/.test(live?.badge ?? ""),
-      `${name}: a frame being written is LIVE, by its true age`,
+      badges.length === 1 && badges[0] === "● LIVE" &&
+        seen.every((l) => l?.live && !l?.stale) &&
+        live?.flips === flipsBefore,
+      `${name}: a frame written every second is a steady "● LIVE" for 20 s ` +
+        `(saw ${JSON.stringify(badges)})`,
     );
-    expect(live?.stale === false && live?.img === 640, `${name}: and shown`);
+    expect(live?.img === 640, `${name}: and shown`);
     expect(
-      live?.datas >= 3 && live?.layer >= tick - 1,
+      live?.datas >= 15 && live?.layer >= tick - 1,
       `${name}: the status is read on each change (${live?.datas})`,
     );
     await capture(`${name}-live`);
     const lastWrite = tick;
-    await sleep(5000);
-    const stale: any = await latest();
-    console.log(name, "stopped", JSON.stringify(stale));
+    const stopped = Date.now();
+    let paused: any = null;
+    while (Date.now() - stopped < 8000) {
+      const now: any = await latest();
+      if (!now?.live) {
+        paused = now;
+        break;
+      }
+      await sleep(100);
+    }
+    const after = (Date.now() - stopped) / 1000;
+    console.log(name, "stopped", after, JSON.stringify(paused));
     expect(
-      /^Stale · last frame [4-6] s ago$/.test(stale?.badge ?? ""),
-      `${name}: a writer that stopped shows as Stale, with when it last wrote`,
+      paused?.badge === "Paused" && after >= 2 && after <= 6,
+      `${name}: a writer that stopped is "Paused" in ${after.toFixed(1)} s`,
+    );
+    expect(
+      paused?.stale === false && Number(paused?.opacity) > 0.9,
+      `${name}: and the frame is not dimmed yet`,
+    );
+    const pausedSeen = await watch(3000);
+    expect(
+      pausedSeen.every((l) => l?.badge === "Paused"),
+      `${name}: Paused does not tick`,
+    );
+    await capture(`${name}-paused`);
+    await sleep(Math.max(0, 11000 - (Date.now() - stopped)));
+    const stale: any = await latest();
+    console.log(name, "stale", JSON.stringify(stale));
+    expect(
+      stale?.badge === "Stale · last frame under a minute ago",
+      `${name}: past stale it says Stale, with a coarse age`,
     );
     expect(
       stale?.stale === true && Number(stale?.opacity) < 0.6,
       `${name}: and the frame is dimmed`,
     );
     expect(
-      /^Stale · last update/.test(stale?.statusBadge ?? "") &&
+      stale?.statusBadge === "Stale · last update under a minute ago" &&
         stale?.layer === lastWrite,
       `${name}: the status says Stale too, keeping its last data`,
     );
     await capture(`${name}-stale`);
-    await writing(1500);
+    stop = writing(3000);
+    await stop;
     const back: any = await latest();
     expect(
-      back?.stale === false && /^● LIVE/.test(back?.badge ?? ""),
+      back?.live === true && back?.badge === "● LIVE",
       `${name}: written again, it is live again`,
     );
   }

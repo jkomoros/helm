@@ -1567,7 +1567,8 @@ Deno.test("a window kept for a sign-in may go to the session's sites, any provid
       "https://login.microsoftonline.com/common",
       "https://appleid.apple.com/auth",
       "https://acme-app.firebaseapp.com/__/auth/handler?apiKey=x",
-      "https://auth.acme.example/__/auth/handler",
+      "https://acme-app.web.app/__/auth/handler",
+      "https://login.example.com/__/auth/handler",
     ]
   ) assert(signInWindowAllows(sites, url), url);
   for (
@@ -1576,6 +1577,7 @@ Deno.test("a window kept for a sign-in may go to the session's sites, any provid
       "https://acme-app.firebaseapp.com/admin",
       "http://acme-app.firebaseapp.com/__/auth/handler",
       "http://accounts.google.com/",
+      "https://attacker.example/__/auth/handler",
       "https://accounts.google.com.evil.example/",
       "javascript:alert(1)",
     ]

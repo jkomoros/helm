@@ -95,17 +95,17 @@ As with another machine (`docs/machines.md`):
   is (`Fetch.enable`, attached as Chrome tells helm it opened), but to where a
   sign-in goes (`signInWindowAllows` in `src/browser/sites.ts`): the session's
   sites and the hops they bring, any known provider's sign-in host or hop, and
-  Firebase's auth handler (`https://<any host>/__/auth/`, a path Firebase
-  Hosting reserves wherever it serves, such as a project's
-  `<project>.firebaseapp.com`). Its own frame is judged; a frame inside it is
-  its page's. A window that would go anywhere else is stopped and closed, and
-  the session told the host, which it may ask the user for with
-  `browser_request`. A list of providers alone would not do: a sign-in's handler
-  is on a host of the site's own. Nor would no fence: a window loaded top-level
-  carries the user's cookies where a frame of the page does not
-  (`SameSite=Lax`), so an unfenced window would step around the sites. What a
-  window loads before Chrome reports it is beyond the fence; its first address
-  is the page's choice, and judged as helm attaches.
+  Firebase's auth handler (`/__/auth/` on Firebase's own hosts,
+  `<project>.firebaseapp.com` and `<project>.web.app`; one on a custom domain is
+  a site to grant). Its own frame is judged; a frame inside it is its page's. A
+  window that would go anywhere else is stopped and closed, and the session told
+  the host, which it may ask the user for with `browser_request`. A list of
+  providers alone would not do: a sign-in's handler is on a host of the site's
+  own. Nor would no fence: a window loaded top-level carries the user's cookies
+  where a frame of the page does not (`SameSite=Lax`), so an unfenced window
+  would step around the sites. What a window loads before Chrome reports it is
+  beyond the fence; its first address is the page's choice, and judged as helm
+  attaches.
 - **A dialog a page opens is the user's to answer.** An agent's tool is told
   that a JavaScript dialog waits, and that the user can answer it in the Browser
   view, rather than waiting on it; no tool answers one.

@@ -1218,6 +1218,9 @@ export class Browser implements BrowserView {
         flatten: true,
       });
       const page = new Page(launched.cdp, String(sessionId));
+      if (!mine()) return;
+      // Known by its session before Chrome holds anything for helm to judge.
+      popup.page = page;
       const { frameTree } = await launched.cdp.send(
         "Page.getFrameTree",
         {},
@@ -1229,7 +1232,6 @@ export class Browser implements BrowserView {
       }, page.session);
       await launched.cdp.send("Page.enable", {}, page.session);
       if (!mine()) return;
-      popup.page = page;
       // Somewhere already before the fence was up: judged as it would be.
       const url = frameTree?.frame?.url ?? "";
       if (

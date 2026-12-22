@@ -91,7 +91,11 @@ export interface PanelToolsOptions {
 const KIT = " Ready-made parts save you writing the common ones, and keep " +
   "what the user did across a reload by themselves: " +
   '<helm-rank name="order" items=\'["a","b"]\'> to put items in ' +
-  'order; <helm-choices name="pick" options=\'[{"label":"A", ' +
+  "order, by drag (touch too) or buttons; add removable for a remove " +
+  "button; a rank item may also carry image (a path), model (a path, " +
+  "drawn as a still, live on a tap), preview (html) and meta (short " +
+  "text such as a duration), and setting its `items` from " +
+  'helm.on("data") keeps the user\'s order; <helm-choices name="pick" options=\'[{"label":"A", ' +
   '"description":"...", "preview":"<b>html</b>"}]\' multiple> ' +
   'for option cards, one or several; <helm-checklist name="keep" ' +
   "items='[...]' checked='[...]'> to tick items; and <helm-send " +

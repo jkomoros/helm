@@ -1,7 +1,7 @@
 /**
  * Ready-made parts for a panel's page, so an agent can build a common panel
  * in a few lines instead of writing it all: a ranked list, option cards, a
- * checklist, a media player, and a mark that offers helm their values to
+ * checklist, a media player, a live feed that shows its true age, and a mark that offers helm their values to
  * send (helm's own Send sends them). Each keeps its own state
  * across a reload, through the bridge's hook (`panel-page.ts`). See
  * `docs/agent-panels.md`, Step 4.
@@ -1009,19 +1009,183 @@ const SCRIPT = String.raw`
     return values;
   }
 
+  /**
+   * <helm-live src="live/frame.jpg" every="2s" stale="30s">: a feed that an
+   * agent's background process keeps writing, shown with its true age. It
+   * asks helm when the file was last written (helm.fileInfo, by helm's own
+   * clock), loads it again only when that changes, and says how old it is:
+   * "LIVE · 4 s ago" while younger than stale, then "Stale · last frame
+   * 1 h 10 m ago", dimmed, so a writer that died never passes for live. An
+   * image is shown; a .json file (or kind="json") is read, as a declared
+   * file, into its data property, with a "data" event each time it changes.
+   * It asks nothing while the page is not on screen. Its stale property, and
+   * a change event when that flips, let the page react.
+   */
+  const duration = (text, fallback) => {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$/.exec(text || "");
+    if (!match) return fallback;
+    const unit = { ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] || "s"];
+    return Number(match[1]) * unit;
+  };
+  const ago = (ms) => {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + " s";
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + " m";
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " m" : "");
+    const d = Math.floor(h / 24);
+    return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
+  };
+  class Live extends HTMLElement {
+    connectedCallback() {
+      if (!this.drawn) {
+        this.drawn = true;
+        this.classList.add("hk-live");
+        const src = this.getAttribute("src") || "";
+        const kind = this.getAttribute("kind") ||
+          (/\.json$/i.test(src) ? "json" : IMAGE.test(src) ? "image" : "file");
+        this.kind = kind;
+        this.stage = el("div", "hk-live-stage");
+        if (kind === "image") {
+          this.img = el("img", "hk-live-img");
+          this.img.alt = this.getAttribute("alt") || "";
+          this.stage.append(this.img);
+        }
+        this.badge = el("span", "hk-live-badge", "…");
+        this.stage.append(this.badge);
+        this.prepend(this.stage);
+        this.mtime = null;
+        this.stale = false;
+        this.data = undefined;
+        this.onVisible = () => {
+          if (!document.hidden) this.poll();
+        };
+      }
+      document.addEventListener("visibilitychange", this.onVisible);
+      this.ticker = setInterval(() => this.draw(), 1000);
+      this.poll();
+    }
+    disconnectedCallback() {
+      document.removeEventListener("visibilitychange", this.onVisible);
+      clearInterval(this.ticker);
+      clearTimeout(this.timer);
+    }
+    get every() {
+      return Math.max(500, duration(this.getAttribute("every"), 2000));
+    }
+    get staleAfter() {
+      return duration(this.getAttribute("stale"), 30000);
+    }
+    /** How old the file is now, by helm's clock at the last answer. */
+    get age() {
+      if (this.mtime === null || this.asked === undefined) return null;
+      return this.serverNow - this.mtime + (performance.now() - this.asked);
+    }
+    async poll() {
+      clearTimeout(this.timer);
+      if (!this.isConnected) return;
+      // Nothing is asked while no one can see it; seen again, it asks.
+      if (!document.hidden && !this.polling) {
+        this.polling = true;
+        try {
+          await this.fetchInfo();
+        } finally {
+          this.polling = false;
+        }
+      }
+      if (this.isConnected) {
+        this.timer = setTimeout(() => this.poll(), this.every);
+      }
+    }
+    async fetchInfo() {
+      const src = this.getAttribute("src") || "";
+      const info = await helm.fileInfo(src);
+      if (!info || typeof info.mtime !== "number") {
+        this.missing = true;
+        this.draw();
+        return;
+      }
+      this.missing = false;
+      this.serverNow = info.now;
+      this.asked = performance.now();
+      const changed = info.mtime !== this.mtime || info.size !== this.size;
+      this.mtime = info.mtime;
+      this.size = info.size;
+      if (changed) await this.load(src);
+      this.draw();
+    }
+    async load(src) {
+      const tag = "v=" + this.mtime + "-" + this.size;
+      if (this.img) {
+        const url = helm.media(src);
+        const next = new Image();
+        next.onload = () => { this.img.src = next.src; };
+        next.src = url + "&" + tag;
+      } else if (this.kind === "json") {
+        try {
+          const response = await fetch(helm.file(src), { cache: "no-store" });
+          if (!response.ok) return;
+          this.data = await response.json();
+          this.dispatchEvent(new CustomEvent("data", { detail: this.data }));
+        } catch (error) {
+          console.error("helm-live: " + src + " is not JSON", error);
+        }
+      }
+    }
+    draw() {
+      const age = this.age;
+      const what = this.kind === "image" ? "frame" : "update";
+      let stale;
+      if (this.missing || age === null) {
+        stale = true;
+        this.badge.textContent = this.missing === undefined
+          ? "…"
+          : this.mtime === null ? "No feed" : "Feed gone · last " + what +
+            " " + ago(age ?? 0) + " ago";
+      } else {
+        stale = age > this.staleAfter;
+        const live = this.getAttribute("label") || "LIVE";
+        this.badge.textContent = stale
+          ? "Stale · last " + what + " " + ago(age) + " ago"
+          : "● " + live + " · " + ago(age) + " ago";
+      }
+      // Not "stale": that attribute is the limit the agent set.
+      this.toggleAttribute("data-stale", stale);
+      if (stale !== this.stale) {
+        this.stale = stale;
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    get value() {
+      return { mtime: this.mtime, age: this.age, stale: this.stale };
+    }
+  }
+
   customElements.define("helm-rank", Rank);
   customElements.define("helm-choices", Choices);
   customElements.define("helm-checklist", Checklist);
   customElements.define("helm-media", Media);
   customElements.define("helm-model", Model);
   customElements.define("helm-send", Send);
+  customElements.define("helm-live", Live);
   Object.defineProperty(window, "helmCollect", { value: collect });
 })();
 `;
 
 const STYLE = `
-helm-rank, helm-choices, helm-checklist, helm-media, helm-model, helm-send {
+helm-rank, helm-choices, helm-checklist, helm-media, helm-model, helm-send,
+helm-live {
   display: block; margin: 6px 0; }
+.hk-live-stage { position: relative; min-height: 28px; }
+.hk-live-img { display: block; width: 100%; height: auto; border-radius: 8px;
+  transition: opacity .3s, filter .3s; }
+.hk-live-badge { position: absolute; top: 6px; left: 6px; padding: 2px 8px;
+  border-radius: 4px; background: #c62828; color: #fff;
+  font: 600 11.5px system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+helm-live[data-stale] .hk-live-badge { background: #444c; color: #fff; }
+helm-live[data-stale] .hk-live-img { opacity: .45; filter: grayscale(1); }
 .hk-model { border: 1px solid var(--line); border-radius: 8px;
   overflow: hidden; color: var(--muted); font-size: 12.5px; }
 .hk-model-stage { position: relative; min-height: 120px;

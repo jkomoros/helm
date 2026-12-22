@@ -409,7 +409,11 @@ Deno.test("a panel's page reads its declared model, in ranges, and nothing else"
   });
   const barePanel = /id (\S+)\./.exec(bare.text)![1];
   const bareServed = await r.page(barePanel);
-  assert(!bareServed.policy.includes("connect-src"), bareServed.policy);
+  // It may ask only how old a file is (helm.fileInfo), never read one.
+  assert(
+    /connect-src [^;]*\/panel-info\//.test(bareServed.policy),
+    bareServed.policy,
+  );
   assert(!bareServed.policy.includes("/panel-files/"), bareServed.policy);
   await gone(`${bareServed.files}/r/out/part.stl`);
 

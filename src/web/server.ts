@@ -12,12 +12,16 @@ import {
 import { diffOverview } from "./overview-diff.ts";
 import { pageTag, panelCsp, panelPage, parsePanelPath } from "./panel-page.ts";
 import {
+  infoResponse,
   MEDIA_REFRESH_MS,
   mediaCapHolds,
   mediaKey,
   mediaResponse,
   mintMediaCap,
+  PANEL_INFO,
   PANEL_MEDIA,
+  panelInfoBase,
+  panelInfoSources,
   panelMediaBase,
   panelMediaSources,
   parsePanelMediaPath,
@@ -933,6 +937,7 @@ export function createHandler(options: WebServerOptions) {
         base: panelMediaBase(id, cap),
         refreshMs: MEDIA_REFRESH_MS,
         files: panelFilesBase(id, cap),
+        info: panelInfoBase(id, cap),
       }
       : undefined;
     const map = importMap(assets.files.vendor);
@@ -949,6 +954,7 @@ export function createHandler(options: WebServerOptions) {
             ? panelFilesSources(id, request.headers)
             : "",
           vendorSources: map ? vendorSources(request.headers) : "",
+          infoSources: cap ? panelInfoSources(id, request.headers) : "",
         }),
       },
     });
@@ -1008,7 +1014,33 @@ export function createHandler(options: WebServerOptions) {
       return gone();
     }
     const media = await host.panelMedia(named.panelId, path);
-    return media ? mediaResponse(media, request.headers.get("range")) : gone();
+    return media
+      ? mediaResponse(
+        media,
+        request.headers.get("range"),
+        false,
+        request.headers.get("if-none-match"),
+      )
+      : gone();
+  };
+
+  /**
+   * How old a file a panel's page shows or reads is, and how big
+   * (`helm.fileInfo`, `<helm-live>`): a media file of its session's, or one
+   * its agent declared for it, with helm's clock. Never the bytes. As for
+   * media, the capability is the right, and every refusal is the same.
+   */
+  const panelInfo = async (url: URL): Promise<Response> => {
+    const gone = () => new Response("Not found", { status: 404 });
+    const named = parsePanelMediaPath(url.pathname, PANEL_INFO);
+    const path = url.searchParams.get("path");
+    if (!named || !path) return gone();
+    if (!mediaCapHolds(panelMediaKey, named.panelId, named.cap, now())) {
+      return gone();
+    }
+    const file = await host.panelMedia(named.panelId, path) ??
+      await host.panelFile(named.panelId, path);
+    return file ? infoResponse(file, now()) : gone();
   };
 
   /**
@@ -1025,7 +1057,12 @@ export function createHandler(options: WebServerOptions) {
     }
     const file = await host.panelFile(named.panelId, named.path);
     return file
-      ? mediaResponse(file, request.headers.get("range"), true)
+      ? mediaResponse(
+        file,
+        request.headers.get("range"),
+        true,
+        request.headers.get("if-none-match"),
+      )
       : gone();
   };
 
@@ -1097,7 +1134,12 @@ export function createHandler(options: WebServerOptions) {
     if (!dir) return gone();
     const file = await host.modelFile(named.sessionId, named.path, dir);
     return file
-      ? mediaResponse(file, request.headers.get("range"), true)
+      ? mediaResponse(
+        file,
+        request.headers.get("range"),
+        true,
+        request.headers.get("if-none-match"),
+      )
       : gone();
   };
 
@@ -1324,6 +1366,7 @@ export function createHandler(options: WebServerOptions) {
     if (url.pathname.startsWith(PANEL_PAST)) return pastPanel(request, url);
     if (url.pathname.startsWith(PANEL_MEDIA)) return panelMedia(request, url);
     if (url.pathname.startsWith(PANEL_FILES)) return panelFile(request, url);
+    if (url.pathname.startsWith(PANEL_INFO)) return panelInfo(url);
     if (url.pathname.startsWith(MODEL_VIEW)) return modelView(request, url);
     if (url.pathname.startsWith(MODEL_FILES)) return modelFile(request, url);
     if (url.pathname.startsWith(VENDOR)) {

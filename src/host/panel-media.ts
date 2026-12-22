@@ -22,6 +22,11 @@ export interface PanelMediaFile {
   file: Deno.FsFile;
   size: number;
   type: string;
+  /**
+   * When the file was last written, in ms since the epoch, where the system
+   * says: how old a feed's frame really is (`docs/agent-panels.md`, live).
+   */
+  mtime?: number;
 }
 
 /** A path with links resolved, or undefined if it is not there. */
@@ -167,7 +172,7 @@ export async function openPanelMedia(
     }
     const type = sniffMedia(head.subarray(0, filled), resolved);
     if (!type) throw new Error("not media");
-    return { file, size: info.size, type };
+    return { file, size: info.size, type, mtime: info.mtime?.getTime() };
   } catch {
     file.close();
     return undefined;

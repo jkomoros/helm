@@ -805,6 +805,10 @@ sessions at once. ${choice}
   deploying, another session finishing, a time), call park_until with what would let you continue, then end your
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
   finishing, nor to wait on a child of yours: its report wakes you anyway.
+  Prefer it to a background watcher (a command under run_in_background
+  that follows a pull request or CI): a restart of helm ends that command,
+  and only park_until outlasts one. For a pull request's own checks, park
+  on {"kind": "pr", "number": n, "state": "checks-done"}.
   To wait on someone's reply on a ref a configured reader reads (a ticket,
   a topic), park on ref-changed; never poll it or keep a background watch.
 - archive_child archives a child of yours whose work is over: one that
@@ -2088,7 +2092,9 @@ export class Bus {
               '{"kind": "ci-green", "repo"?: owner/name} (CI on its ' +
               "main's newest commit finished green; pending or red waits); " +
               '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
-              '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
+              '"merged" | "closed" (without merging) | "any" | "checks-done" ' +
+              "(every check on its head finished, green or red, or it merged " +
+              'or closed)}; {"kind": ' +
               '"landed", "ref": a commit or branch} (on its main, in this ' +
               'repository); {"kind": "branch-landed", "repo"?: owner/name, ' +
               '"branch": name} (the branch\'s work is on main by any route: ' +
@@ -6142,7 +6148,11 @@ export class Bus {
    * restart does not lose the word, and a call waiting on the child ends
    * with it. Returns the former parent's id.
    */
-  detach(childId: string, issuedBy: string): string {
+  detach(
+    childId: string,
+    issuedBy: string,
+    why = "the user took it over",
+  ): string {
     const { store } = this.#port;
     const child = store.session(childId);
     const parent = child?.parentId ? store.session(child.parentId) : undefined;
@@ -6172,7 +6182,7 @@ export class Bus {
         notice,
       ),
     ]]);
-    this.#toUser(child, "the user took it over");
+    this.#toUser(child, why);
     store.updateSession(child.id, { parentId: null }, { touch: false });
     const promoted: PromotedEvent = {
       from: {

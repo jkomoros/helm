@@ -2636,23 +2636,42 @@ export class AgentHost implements HostApi {
       return;
     }
     for (const [id, as] of interrupted) {
-      // Work handed out by a session the user has since archived does not
-      // start up again with helm.
-      if (
-        this.#store.session(id)?.parentId &&
-        this.#bus?.lineage(id).some((above) => above.archived)
-      ) {
+      const self = this.#store.session(id);
+      // A session the user archived does not start up again with helm.
+      if (self?.archived) {
         this.#append(
           id,
           helmEvent(
             "helm.note",
             "system",
-            "helm restarted; not continued, since this session or one " +
-              "above it is archived",
+            "helm restarted; not continued, since this session is archived",
             {},
           ),
         );
         continue;
+      }
+      // One still at work under an archived session (left by a helm from
+      // before #keepLiveWork) is the user's own from here, and resumed:
+      // dropped, it would wait unseen for ever, with nobody to wake it.
+      const above = self?.parentId
+        ? this.#bus?.lineage(id).find((one) => one.archived)
+        : undefined;
+      if (above && this.#bus) {
+        try {
+          this.#bus.detach(id, HELM_ISSUER, "the session above it is archived");
+          this.#append(
+            id,
+            helmEvent(
+              "helm.note",
+              "system",
+              `helm restarted while it was at work under “${above.title}”, ` +
+                "which is archived, so it is now a session of your own",
+              {},
+            ),
+          );
+        } catch (error) {
+          if (!(error instanceof BusError)) throw error;
+        }
       }
       // In the session's queue, so a message from a page comes after it.
       this.#enqueue(id, () => this.#resumeInterrupted(id, as)).catch((
@@ -7367,6 +7386,8 @@ export class AgentHost implements HostApi {
     ) {
       void this.#reap(sessionId, session.cwd);
     }
+    // Live work below it is not put away out of sight: see #keepLiveWork.
+    if (archived && !session.archived) this.#keepLiveWork(sessionId);
     // An archived session's family goes quiet with it: nothing it
     // started keeps working, or sending, where the user no longer looks.
     if (archived) this.#stopFamily(sessionId, true);
@@ -7375,6 +7396,65 @@ export class AgentHost implements HostApi {
       // An orchestrator brought back may be the one in use again.
       if (session.role === "orchestrator") this.#adoptOrphans();
     }
+  }
+
+  /**
+   * The sessions below one just archived that still have work in hand (a
+   * turn, background commands, a wait of their own) become the user's own,
+   * as "Archive just this one" makes them, so that work goes on in view,
+   * reports to the user, and is resumed after a restart. Stopping them is
+   * not enough: a background command's end starts a new turn, and that turn
+   * would run out of sight, reporting to a session nobody reads, until a
+   * restart dropped it. The user's "Archive it and all" archives them first,
+   * and so leaves none here. The rest, at rest, are put away with it.
+   */
+  #keepLiveWork(sessionId: string): void {
+    if (!this.#bus) return;
+    const below = this.#bus.descendants(sessionId).filter((one) =>
+      !one.archived && one.role !== "claims"
+    );
+    const byId = new Map(below.map((one) => [one.id, one]));
+    const tops = new Set<string>();
+    for (const one of below) {
+      if (!this.#hasWorkInHand(one)) continue;
+      // The topmost session above it that is not archived, below the one
+      // archived: it is detached whole, its children with it.
+      let top = one;
+      while (top.parentId && byId.has(top.parentId)) {
+        top = byId.get(top.parentId)!;
+      }
+      tops.add(top.id);
+    }
+    for (const id of tops) {
+      try {
+        this.#bus.detach(id, HELM_ISSUER, "its parent was archived");
+      } catch (error) {
+        if (!(error instanceof BusError)) throw error;
+        continue;
+      }
+      this.#append(
+        id,
+        helmEvent(
+          "helm.note",
+          "system",
+          "The session that started it was archived while it still had " +
+            "work in hand, so it is now a session of your own",
+          {},
+        ),
+      );
+      const fresh = this.#store.session(id);
+      if (fresh) {
+        this.#notify({ type: "session", session: this.#report(fresh) });
+      }
+    }
+  }
+
+  /** A turn, a background command or a wait of its own is open. */
+  #hasWorkInHand(session: StoredSession): boolean {
+    return session.status === "working" || session.status === "waiting" ||
+      session.status === "listening" ||
+      this.#activityOf(session).running().length > 0 ||
+      this.#waits.openOf(session.id) !== null;
   }
 
   /**

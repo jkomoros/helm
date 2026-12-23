@@ -406,6 +406,8 @@ export function conditionText(
     case "pr":
       return condition.state === "any"
         ? `${condition.repo}#${condition.number} is merged or closed`
+        : condition.state === "checks-done"
+        ? `the checks of ${condition.repo}#${condition.number} have finished`
         : `${condition.repo}#${condition.number} is ${condition.state}`;
     case "landed":
       return `${condition.ref} has landed on ${condition.repo} ${condition.branch}`;
@@ -1279,10 +1281,13 @@ export class WaitWatch {
           throw new WaitError(`${where}: number must be a pull request's.`);
         }
         const state = fields.state ?? "merged";
-        if (state !== "merged" && state !== "closed" && state !== "any") {
+        if (
+          state !== "merged" && state !== "closed" && state !== "any" &&
+          state !== "checks-done"
+        ) {
           throw new WaitError(
-            `${where}: state must be merged, closed (without merging) or ` +
-              "any.",
+            `${where}: state must be merged, closed (without merging), ` +
+              "any, or checks-done (every check on its head finished).",
           );
         }
         const repo = await this.#repo(caller, fields.repo, where);
@@ -2057,7 +2062,9 @@ export class WaitWatch {
           "-R",
           condition.repo,
           "--json",
-          "state,title",
+          condition.state === "checks-done"
+            ? "state,title,statusCheckRollup"
+            : "state,title",
         ], session.repoRoot);
         if (this.#unusable(result)) return null;
         if (!result.ok) {
@@ -2065,15 +2072,25 @@ export class WaitWatch {
         }
         let state = "";
         let title = "";
+        let rollup: unknown = [];
         try {
           const parsed = JSON.parse(result.stdout);
           state = String(parsed.state ?? "");
           title = String(parsed.title ?? "");
+          rollup = parsed.statusCheckRollup ?? [];
         } catch {
           return look("error", "gh pr view gave no JSON");
         }
+        if (condition.state === "checks-done" && state === "OPEN") {
+          const checks = checksOf(rollup);
+          const said = `${condition.repo}#${condition.number} "${title}": ` +
+            checks.line;
+          return look(checks.done ? "met" : "not-yet", said);
+        }
         const met = condition.state === "merged"
           ? state === "MERGED"
+          : condition.state === "checks-done"
+          ? state === "MERGED" || state === "CLOSED"
           : condition.state === "closed"
           ? state === "CLOSED"
           : state === "MERGED" || state === "CLOSED";
@@ -3157,6 +3174,53 @@ function keepEnds(text: string, length: number): string {
   return `${text.slice(0, head)}\n…\n${
     text.slice(text.length - (length - head - 3))
   }`;
+}
+
+/**
+ * Whether every check on a pull request's head has finished, from `gh pr
+ * view --json statusCheckRollup`: check runs by their status, commit
+ * statuses by their state. None at all is not done: right after a push the
+ * new head's checks may not have been registered yet.
+ */
+export function checksOf(rollup: unknown): { done: boolean; line: string } {
+  const list = Array.isArray(rollup) ? rollup : [];
+  let pending = 0;
+  const failed: string[] = [];
+  let passed = 0;
+  for (const each of list) {
+    if (!each || typeof each !== "object") continue;
+    const check = each as Record<string, unknown>;
+    const name = String(check.name ?? check.context ?? "a check");
+    if (typeof check.status === "string") {
+      if (check.status !== "COMPLETED") pending++;
+      else if (
+        ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(check.conclusion))
+      ) passed++;
+      else failed.push(name);
+    } else {
+      const state = String(check.state ?? "");
+      if (state === "PENDING" || state === "EXPECTED" || state === "") {
+        pending++;
+      } else if (state === "SUCCESS") passed++;
+      else failed.push(name);
+    }
+  }
+  const total = pending + passed + failed.length;
+  if (total === 0) return { done: false, line: "no checks on its head yet" };
+  if (pending > 0) {
+    return {
+      done: false,
+      line: `${pending} of ${total} checks still running`,
+    };
+  }
+  return {
+    done: true,
+    line: failed.length > 0
+      ? `checks finished, ${failed.length} failed: ${
+        failed.slice(0, 5).join(", ")
+      }${failed.length > 5 ? ", …" : ""}`
+      : `checks finished, all ${passed} green`,
+  };
 }
 
 /** Whether the shared watch looks at a condition. */

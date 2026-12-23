@@ -647,7 +647,12 @@ export type WaitCondition =
     kind: "pr";
     repo: string;
     number: number;
-    state: "merged" | "closed" | "any";
+    /**
+     * `checks-done`: every check on the pull request's head has finished
+     * (green or red), or the pull request merged or closed: the wait a
+     * background CI watch would otherwise be, kept across a restart.
+     */
+    state: "merged" | "closed" | "any" | "checks-done";
   }
   /** `branch`: the default branch it lands on, read at park time. */
   | { kind: "landed"; repo: string; ref: string; branch: string }

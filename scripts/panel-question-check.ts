@@ -10,7 +10,9 @@
  * built of the kit's parts is answered by one click of helm's own button,
  * at a phone's and a desktop's width; an incomplete answer cannot be sent;
  * a page that changes its answer as Send is pressed sends nothing; and an
- * older page's own button sends nothing, and still works. It runs a
+ * older page's own button sends nothing, and still works; and require=
+ * (names apart by commas or spaces) turns Send on once each named part,
+ * choices, checklist or rank, holds a value, naming only those still empty. It runs a
  * throwaway host in a temporary data directory with fake providers (no
  * agent, no quota) and loads the page in a headless Chrome on a profile of
  * its own.
@@ -525,6 +527,139 @@ try {
     );
     claude.emit(session, claudeEvents.assistant("Thanks."));
     claude.emit(session, claudeEvents.result("Thanks."));
+    await sleep(500);
+  }
+
+  // Two choices both required, listed with a comma as an agent may write
+  // it: picking both turns Send on with no words typed, and picking one
+  // names only the other. Each card holds a picture, pressed on itself.
+  const PIC = "data:image/svg+xml," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">' +
+        '<rect width="40" height="20" fill="teal"/></svg>',
+    );
+  const cards = (labels: string[]) =>
+    JSON.stringify(labels.map((label) => ({
+      label,
+      preview: `<img src="${PIC}" width="40" height="20" alt="">`,
+    }))).replaceAll("'", "&#39;");
+  const REQUIRE_PAGE = `
+<style>
+  body { margin: 0; padding: 0; min-height: 420px; }
+  helm-choices { position: absolute; left: 8px; right: 8px; margin: 0; }
+  #front { top: 0; }
+  #back { top: 160px; }
+  .hk-choices { grid-template-columns: 1fr; gap: 0; }
+  .hk-card { height: 50px; box-sizing: border-box; overflow: hidden; }
+  textarea { position: absolute; top: 330px; left: 8px; width: 220px;
+    height: 40px; }
+  helm-send { position: absolute; top: 380px; left: 8px; }
+</style>
+<helm-choices id="front" name="front" options='${cards(["A", "B", "C"])}'>
+</helm-choices>
+<helm-choices id="back" name="back" options='${cards(["1", "2", "3"])}'>
+</helm-choices>
+<textarea name="notes" placeholder="Notes"></textarea>
+<helm-send label="Use these" require="front,back"></helm-send>`;
+  // A checklist and a rank, both required: the rank always has its order,
+  // so only the checklist waits for a tick.
+  const LISTS_PAGE = `
+<style>
+  body { margin: 0; padding: 0; min-height: 300px; }
+  helm-checklist { position: absolute; top: 0; left: 8px; right: 8px; }
+  .hk-checklist { gap: 0; }
+  .hk-check { height: 50px; box-sizing: border-box; margin: 0; }
+  helm-rank { position: absolute; top: 120px; left: 8px; right: 8px; }
+</style>
+<helm-checklist name="keep" items='["Keep one","Keep two"]'></helm-checklist>
+<helm-rank name="order" items='["x","y"]'></helm-rank>
+<helm-send label="Use these" require="order, keep"></helm-send>`;
+  for (
+    const [name, width, height, mobile] of [
+      ["phone", 390, 780, true],
+      ["desktop", 1200, 900, false],
+    ] as const
+  ) {
+    await call_("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+    });
+    const open = async (prompt: string, html: string) => {
+      const session = await begin(prompt, html, true);
+      await evaluate(`location.hash = "#/s/${session}"`);
+      await sleep(1200);
+      if (mobile) {
+        await pressOn(".panel-question-open");
+        await sleep(1200);
+      }
+      return session;
+    };
+    const both = await open(`Pick front and back (${name})`, REQUIRE_PAGE);
+    at = await card();
+    expect(
+      at?.sendOff === true &&
+        at?.says.includes("Still needed: front, back"),
+      `${name}: require: nothing picked, Send is off and names both (${at?.says})`,
+    );
+    // Front B, on its picture.
+    await pressInFrame(100, 75);
+    await sleep(600);
+    at = await card();
+    expect(
+      at?.sendOff === true && at?.says.includes("Still needed: back") &&
+        !at?.says.includes("front"),
+      `${name}: require: one picked, the reason names only the other (${at?.says})`,
+    );
+    await snap(`${name}-require-one`);
+    // Back 3.
+    await pressInFrame(100, 285);
+    await sleep(600);
+    at = await card();
+    expect(
+      at?.sendOff === false && at?.sendLabel === "Use these" &&
+        !at?.says.includes("Still needed"),
+      `${name}: require: both picked turns Send on, no words typed (${at?.ready} / ${at?.says})`,
+    );
+    await snap(`${name}-require-both`);
+    claude.calls = [];
+    await pressOn(".panel-question .open-panel-send");
+    await sleep(1500);
+    const sent = prompts().find((c) => c.id === both);
+    expect(
+      sent?.input.text.includes('"front":"B","back":"3"') ?? false,
+      `${name}: require: one click sends both picks (${sent?.input.text})`,
+    );
+    claude.emit(both, claudeEvents.assistant("Thanks."));
+    claude.emit(both, claudeEvents.result("Thanks."));
+    await sleep(500);
+
+    const lists = await open(`Keep and order (${name})`, LISTS_PAGE);
+    at = await card();
+    expect(
+      at?.sendOff === true && at?.says.includes("Still needed: keep") &&
+        !at?.says.includes("order"),
+      `${name}: require on a checklist and a rank: the rank is never missing, the checklist is (${at?.says})`,
+    );
+    await pressInFrame(100, 25);
+    await sleep(600);
+    at = await card();
+    expect(
+      at?.sendOff === false && !at?.says.includes("Still needed"),
+      `${name}: require: a tick turns Send on (${at?.ready} / ${at?.says})`,
+    );
+    claude.calls = [];
+    await pressOn(".panel-question .open-panel-send");
+    await sleep(1500);
+    expect(
+      prompts().find((c) => c.id === lists)?.input.text.includes(
+        '"keep":["Keep one"]',
+      ) ?? false,
+      `${name}: require: the checklist's tick is sent`,
+    );
+    claude.emit(lists, claudeEvents.assistant("Thanks."));
+    claude.emit(lists, claudeEvents.result("Thanks."));
     await sleep(500);
   }
 

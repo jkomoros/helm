@@ -2,7 +2,11 @@
 // are merged and green on CI on the base branch.
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import type { Runner } from "../src/host/pulls.ts";
-import { archiveGate, MergeChecks } from "../src/host/archive-gate.ts";
+import {
+  archiveGate,
+  MergeChecks,
+  NO_CHECKS_GRACE_MS,
+} from "../src/host/archive-gate.ts";
 import type { SessionDetails } from "../src/host/types.ts";
 import { rig } from "./bus-rig.ts";
 
@@ -394,4 +398,32 @@ Deno.test("a merged pull request long settled is not looked at", async () => {
   gh.state.mergeRuns = red;
   const gate = await archiveGate(details, checks, "/x", NOW);
   assertEquals(gate, { unfinished: [], unknown: null });
+});
+
+Deno.test("main's newest commit: no checks yet is pending, until the grace is past; red is red", async () => {
+  let clock = NOW;
+  let runs: Record<string, unknown>[] = [];
+  const run: Runner = (_program, args) => {
+    const line = args.join(" ");
+    const ok = (stdout: string) =>
+      Promise.resolve({ ok: true, stdout, stderr: "" });
+    if (line.startsWith("repo view acme/app")) return ok("main\n");
+    if (line.startsWith("api repos/acme/app/commits/main ")) {
+      return ok(`${SHA} ${new Date(NOW).toISOString()}\n`);
+    }
+    if (line.startsWith(`api repos/acme/app/commits/${SHA}/check-runs`)) {
+      return ok(JSON.stringify({ check_runs: runs }));
+    }
+    return Promise.resolve({ ok: false, stdout: "", stderr: "unexpected" });
+  };
+  const checks = new MergeChecks(run, () => clock);
+  assertEquals(await checks.head("acme/app", "/r"), {
+    sha: SHA,
+    state: "pending",
+  });
+  clock += NO_CHECKS_GRACE_MS + 60_000;
+  assertEquals((await checks.head("acme/app", "/r"))?.state, "green");
+  runs = [{ name: "test", status: "completed", conclusion: "failure" }];
+  clock += 60_000;
+  assertEquals((await checks.head("acme/app", "/r"))?.state, "red");
 });

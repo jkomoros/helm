@@ -402,7 +402,7 @@ export function conditionText(
         ? `then you: ${condition.action}`
         : `you: ${condition.action}`;
     case "ci-green":
-      return `CI on ${condition.repo}'s main is green`;
+      return `CI on the newest commit of ${condition.repo}'s main is green`;
     case "pr":
       return condition.state === "any"
         ? `${condition.repo}#${condition.number} is merged or closed`
@@ -452,7 +452,8 @@ export function conditionHow(
           "them; their reply ends the wait either way"
         : "Needs you shows the action; the user's reply wakes it";
     case "ci-green":
-      return "gh run list, on the red CI watch's tick (every 5 minutes)";
+      return "the checks of main's newest commit, on the red CI watch's " +
+        "tick (every 5 minutes); pending or red is not green";
     case "pr":
       return "gh pr view, every 10 minutes";
     case "landed":
@@ -1097,10 +1098,15 @@ export class WaitWatch {
     const replaced = this.#open.get(caller.id);
     const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
     // One already true: nothing to wait for.
+    const standing: string[] = [];
     for (const condition of conditions) {
       // Its baseline was read just now: there is nothing new to see.
       if (condition.kind === "ref-changed") continue;
       const look = await this.#lookAt(caller, condition);
+      // How CI stands now, pending or red, is said with the park.
+      if (condition.kind === "ci-green" && look?.verdict === "not-yet") {
+        standing.push(look.reason);
+      }
       if (look?.verdict !== "met") continue;
       if (replaced) this.end(caller.id, "replaced");
       return `Not parked: ${
@@ -1168,6 +1174,7 @@ export class WaitWatch {
     }
     return [
       `${replaced ? "Replaced your wait. " : ""}Parked until: ${wait.summary}.`,
+      ...standing.map((each) => `Now: ${each}.`),
       "Any one of these wakes you, with a prompt that says which:",
       ...conditions.map((condition) =>
         `- ${conditionText(condition, titleOf, this.#dreamTitle)}: ${
@@ -2032,11 +2039,15 @@ export class WaitWatch {
         );
       }
       case "ci-green": {
+        // Main's newest commit, not the last finished run: right after a
+        // merge, that is the commit before's.
         const ci = await this.#port.ci?.of(session, condition.repo)
           .catch(() => null);
-        return ci?.state === "green"
-          ? look("met", `main of ${condition.repo} is green on CI`)
-          : null;
+        if (!ci?.state) return null;
+        return look(
+          ci.state === "green" ? "met" : "not-yet",
+          `CI on the newest commit of ${condition.repo}'s main is ${ci.state}`,
+        );
       }
       case "pr": {
         const result = await this.#port.run("gh", [
@@ -2874,7 +2885,11 @@ export class WaitWatch {
         each.kind === "ci-green" && each.repo === repo
       );
       if (index >= 0) {
-        this.#fire(sessionId, index, `main of ${repo} is green on CI`);
+        this.#fire(
+          sessionId,
+          index,
+          `CI on the newest commit of ${repo}'s main is green`,
+        );
       }
     }
   }

@@ -27,6 +27,11 @@ import type { ChecksState, PullSummary, SessionDetails } from "./types.ts";
 export const SETTLED_MS = 24 * 60 * 60 * 1000;
 /** How long a merge commit's pending or failing checks are reused. */
 const CHECKS_REUSE_MS = 30_000;
+/**
+ * How long after it lands a commit with no checks at all is taken to be
+ * waiting for its workflows to start, not to have none.
+ */
+export const NO_CHECKS_GRACE_MS = 10 * 60_000;
 
 export interface Unfinished {
   pull: PullSummary;
@@ -115,8 +120,46 @@ export class MergeChecks {
     return green;
   }
 
-  /** The default branch's recent workflow runs; null when gh cannot say. */
-  async #branchRuns(repo: string, cwd: string): Promise<RunRow[] | null> {
+  /**
+   * How CI on the newest commit of `repo`'s default branch stands, as
+   * `ci-green` judges it: green once its checks all passed (or it has none,
+   * `NO_CHECKS_GRACE_MS` after it landed), red if one failed, pending while
+   * one runs or before any started. Not the last finished run's verdict,
+   * which right after a merge is the commit before's. Null when gh cannot
+   * say.
+   */
+  async head(
+    repo: string,
+    cwd: string,
+  ): Promise<{ sha: string; state: "green" | "red" | "pending" } | null> {
+    const branch = await this.#branch(repo, cwd);
+    if (!branch) return null;
+    const commit = await this.#run("gh", [
+      "api",
+      `repos/${repo}/commits/${branch}`,
+      "--jq",
+      '.sha + " " + .commit.committer.date',
+    ], cwd);
+    if (!commit.ok) return null;
+    const [sha, date] = commit.stdout.trim().split(" ");
+    if (!sha || !/^[0-9a-f]{7,64}$/.test(sha)) return null;
+    const landed = Date.parse(date ?? "");
+    const ci = await commitCi(this, repo, sha, cwd, {
+      // No checks yet on a fresh commit: its workflows may not have started.
+      expected: !Number.isFinite(landed) ||
+        this.#now() - landed < NO_CHECKS_GRACE_MS,
+      // Nothing on main is past its newest commit.
+      past: false,
+    });
+    if (ci === null) return null;
+    return {
+      sha,
+      state: ci === "failing" ? "red" : ci === "pending" ? "pending" : "green",
+    };
+  }
+
+  /** The default branch's name; null when gh cannot say. */
+  async #branch(repo: string, cwd: string): Promise<string | null> {
     let branch = this.#branches.get(repo);
     if (!branch) {
       const view = await this.#run("gh", [
@@ -132,6 +175,13 @@ export class MergeChecks {
       if (!branch) return null;
       this.#branches.set(repo, branch);
     }
+    return branch;
+  }
+
+  /** The default branch's recent workflow runs; null when gh cannot say. */
+  async #branchRuns(repo: string, cwd: string): Promise<RunRow[] | null> {
+    const branch = await this.#branch(repo, cwd);
+    if (!branch) return null;
     const list = await this.#run("gh", [
       "run",
       "list",
@@ -230,6 +280,35 @@ export class MergeChecks {
   }
 }
 
+/**
+ * How CI on one commit stands: the one judgement the archive gate (a merge
+ * commit) and `ci-green` (main's newest commit, `MergeChecks.head`) share,
+ * so the two cannot disagree. A commit with no checks at all is pending
+ * where checks are `expected` (its workflows have yet to start), else
+ * "none". With `past`, a failure main has since gone green past, or a
+ * pending run superseded by a later one that passed, counts as passing:
+ * only a commit main has moved beyond can be past. Null when gh cannot say.
+ */
+export async function commitCi(
+  checks: MergeChecks,
+  repo: string,
+  sha: string,
+  cwd: string,
+  options: { expected: boolean; past: boolean },
+): Promise<ChecksState | null> {
+  const state = await checks.of(repo, sha, cwd);
+  if (state === null) return null;
+  const ci = state === "none" && options.expected ? "pending" : state;
+  if (!options.past) return ci;
+  if (ci === "failing" && await checks.greenPast(repo, sha, cwd)) {
+    return "passing";
+  }
+  if (ci === "pending" && await checks.supersededPast(repo, sha, cwd)) {
+    return "passing";
+  }
+  return ci;
+}
+
 /** Conclusions of a run that did not judge its commit: dropped, not failed. */
 const SUPERSEDED = new Set(["cancelled", "skipped", "stale"]);
 
@@ -254,22 +333,16 @@ export async function archiveGate(
       unknown ??= `#${pull.number}'s merge commit could not be read`;
       continue;
     }
-    const state = await checks.of(pull.repo, pull.mergeCommit, cwd);
-    if (state === null) {
+    // No checks on the merge commit, where the pull request had some: its
+    // workflows have yet to start.
+    const ci = await commitCi(checks, pull.repo, pull.mergeCommit, cwd, {
+      expected: pull.checks !== "none",
+      past: true,
+    });
+    if (ci === null) {
       unknown ??= `CI of #${pull.number}'s merge commit could not be read`;
       continue;
     }
-    // No checks on the merge commit, where the pull request had some: its
-    // workflows have yet to start.
-    const ci = state === "none" && pull.checks !== "none" ? "pending" : state;
-    if (
-      ci === "failing" &&
-      await checks.greenPast(pull.repo, pull.mergeCommit, cwd)
-    ) continue;
-    if (
-      ci === "pending" &&
-      await checks.supersededPast(pull.repo, pull.mergeCommit, cwd)
-    ) continue;
     if (ci === "pending" || ci === "failing") {
       unfinished.push({
         pull,

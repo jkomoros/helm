@@ -422,14 +422,22 @@ its turn, rather than polling. The bus instructions tell it to.
 Since self-park (docs/self-park.md) it is shorthand for
 `park_until({conditions: [{kind: "ci-green", repo}]})`:
 
+- Green means CI on the **newest commit** of main has finished green: its check
+  runs, read as the archive gate reads a merge commit's (`MergeChecks.head`,
+  `commitCi` in `src/host/archive-gate.ts`), so the two cannot disagree. Not the
+  verdict of main's last finished runs, which right after a merge is the commit
+  before's. While that commit's checks run, or before any started, it is
+  pending; if one failed, red; either way the session parks, and the reply says
+  how it stands. A commit with no checks at all counts as green once
+  `NO_CHECKS_GRACE_MS` (10 minutes) has passed since it landed.
 - If main is green already, the tool says so at once, and nothing is parked.
 - Otherwise it is a wait like any other, in the session's log, so it survives a
   restart. The red CI watch asks the wait watch which repositories are waited
   on, and reads each on every tick, even when no session lands there and even
   when the card is turned off for it.
 - On the first green read, the wait fires and helm wakes the session: "Woken: CI
-  on owner/name's main is green". The wait's deadline (7 days) asks the user,
-  and archiving the session ends it.
+  on the newest commit of owner/name's main is green". The wait's deadline (7
+  days) asks the user, and archiving the session ends it.
 - While it waits, the session's row is quiet: "waiting: main green on CI". That
   is not Needs you: helm wakes it.
 - Waits kept in the old `red_ci_waits` table are made waits once, at start.

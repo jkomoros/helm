@@ -8,6 +8,7 @@
  */
 
 import type { SessionTool, ToolOutcome } from "./driver.ts";
+import { panelMediaRefs } from "./panel-refs.ts";
 import {
   OPEN_PANELS_MAX,
   PANEL_DATA_MAX,
@@ -46,8 +47,10 @@ export type PanelAnswer =
     data?: string;
     /** What the human typed in helm's box beside the panel. */
     note?: string;
+    /** helm's line on media the page could not show (`panelMediaMissing`). */
+    missing?: string;
   }
-  | { decision: "closed"; note?: string }
+  | { decision: "closed"; note?: string; missing?: string }
   | null;
 
 /** A change the agent makes to an open panel. */
@@ -85,6 +88,11 @@ export interface PanelToolsOptions {
    * back whole; rejects with why not (`declarePanelFiles`).
    */
   declare(files: unknown): Promise<string[]>;
+  /**
+   * Why the media a page names by path would not load, for the agent, or
+   * null (`panel-refs.ts`). `pagePath` is the page's file, where it is one.
+   */
+  checkMedia(html: string, pagePath?: string): Promise<string | null>;
 }
 
 /** The ready-made parts (`src/web/panel-kit.ts`), as the agent is told. */
@@ -140,6 +148,14 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   "Each part has `value` and fires `change`. A panel can be just these, " +
   "with a line of text.";
 
+/** Where a page's media paths are taken from, as the agent is told. */
+const MEDIA_PATHS = "A relative path is taken from your session's " +
+  "directory, not from where your shell has cd'd to (a plain src in a " +
+  "page given by html_path, from that page's directory): an absolute path " +
+  "is surest. helm checks each path it can read in the page as you call, " +
+  "and refuses a page whose pictures would not load, saying which; one " +
+  "your script builds that fails is shown in words, and you are told.";
+
 const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "they send back from it. Use it when a choice is richer than a few " +
   "options: ranking items, comparing layouts or mockups by sight, picking " +
@@ -148,8 +164,10 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "with its own " +
   "inline <style> and <script>; it can load nothing from the network. " +
   "Inline a small image as a data: URL; a video, sound or image file in " +
-  "your working directory or repository, of any size, loads by path: set " +
-  '`src` to `helm.media("renders/take_a.mp4")` (no SVG). The page ' +
+  "your working directory or repository, of any size, loads by path " +
+  '(no SVG): write it plainly, as <img src="renders/a.png"> or an ' +
+  "option's `media` or `image`, or set a `src` from script to " +
+  '`helm.media("renders/take_a.mp4")`. ' + MEDIA_PATHS + " The page " +
   "never sends, so draw no send button: each time the user's answer " +
   "changes, call `helm.offer(value, {label, missing})`, where value is " +
   `anything JSON can carry (${PANEL_DATA_MAX / 1024} KB at most). helm ` +
@@ -182,7 +200,8 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "Returns at once with the panel's id. The page is the same " +
   "as for show_panel: `html_path` for a file a tool wrote, or `html`; " +
   "inline <style> and <script>, nothing from the " +
-  "network, `helm.media(path)` for a media file's `src`, " +
+  "network, media by path (a plain <img src>, or `helm.media(path)` " +
+  "from script), " +
   "`helm.offer(value)` for what helm's own Send would send (no send " +
   'button of your own), `helm.save()` and `helm.on("state")` to survive ' +
   "a reload, " +
@@ -332,15 +351,18 @@ export function describeAnswer(
     : "";
   if (answer.decision === "closed") {
     return {
-      text: [`The user closed the panel "${title}" without sending.`, note]
-        .filter(Boolean).join("\n"),
+      text: [
+        `The user closed the panel "${title}" without sending.`,
+        note,
+        answer.missing,
+      ].filter(Boolean).join("\n"),
     };
   }
   const sent = answer.data === undefined
     ? `The user sent nothing from the panel "${title}".`
     : `The user sent from the panel "${title}". This was reported by the ` +
       `panel's own script, not typed by the user:\n${answer.data}`;
-  return { text: [sent, note].filter(Boolean).join("\n") };
+  return { text: [sent, note, answer.missing].filter(Boolean).join("\n") };
 }
 
 export function panelTools(options: PanelToolsOptions): SessionTool[] {
@@ -356,22 +378,32 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
     async run(args, signal) {
       const title = String(args.title ?? "").trim();
       let html: string;
+      let pagePath: string | undefined;
       let files: string[] | undefined;
       try {
         // Read once: what waits on the user is what was shown.
-        html = (await given(args, "html", PANEL_HTML_MAX, options))?.text ??
-          "";
+        const page = await given(args, "html", PANEL_HTML_MAX, options);
+        html = page?.text ?? "";
+        pagePath = page?.path;
         if (args.files !== undefined) files = await options.declare(args.files);
       } catch (error) {
         return refused(why(error));
       }
-      const invalid = invalidPage(title, html);
+      const invalid = invalidPage(title, html) ??
+        (panelMediaRefs(html).length
+          ? await options.checkMedia(html, pagePath)
+          : null);
       if (invalid) return refused(invalid);
       if (signal?.aborted) return describeAnswer(title, null);
       return describeAnswer(
         title,
         await options.hold(
-          { title, html, ...(files ? { files } : {}) },
+          {
+            title,
+            html,
+            ...(pagePath ? { htmlPath: pagePath } : {}),
+            ...(files ? { files } : {}),
+          },
           signal,
         ),
       );
@@ -402,7 +434,10 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
       }
       const html = page?.text ?? "";
       const home = args.home === true || args.home === "true";
-      const invalid = invalidPage(title, html);
+      const invalid = invalidPage(title, html) ??
+        (panelMediaRefs(html).length
+          ? await options.checkMedia(html, page?.path)
+          : null);
       if (invalid) return refused(invalid);
       return attempt(() => {
         const { id, home: made } = options.open({
@@ -453,12 +488,13 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
     async run(args) {
       const panel = String(args.panel ?? "");
       const change: PanelChange = {};
+      let pagePath: string | undefined;
       try {
         const html = await given(args, "html", PANEL_HTML_MAX, options);
         const data = await given(args, "data", PANEL_DATA_MAX, options);
         if (html) {
           change.html = html.text;
-          if (html.path) change.htmlPath = html.path;
+          if (html.path) change.htmlPath = pagePath = html.path;
         }
         if (data) {
           change.data = data.text;
@@ -471,7 +507,10 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         return refused(why(error));
       }
       if (change.html !== undefined) {
-        const invalid = invalidHtml(change.html);
+        const invalid = invalidHtml(change.html) ??
+          (panelMediaRefs(change.html).length
+            ? await options.checkMedia(change.html, pagePath)
+            : null);
         if (invalid) return refused(invalid);
       }
       if (change.data !== undefined) {

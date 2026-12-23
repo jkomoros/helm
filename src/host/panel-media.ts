@@ -178,3 +178,51 @@ export async function openPanelMedia(
     return undefined;
   }
 }
+
+/**
+ * Why a panel's media path would not be served, said for the agent and the
+ * user: `missing`, `outside` the session's directories, a `link` that leads
+ * out, or `not-media` (a file whose bytes are not on the list above), with
+ * the whole path it was taken as. Undefined when it would be served.
+ *
+ * Only a panel's own page and its own agent are told, and only of a path
+ * that page names: `outside` is decided before the disk is asked, and inside
+ * the roots the agent can look for itself.
+ */
+export interface MediaRefusal {
+  why: "missing" | "outside" | "link" | "not-media";
+  /** The path as helm took it: a relative one, from the session's cwd. */
+  path: string;
+}
+
+export async function refusePanelMedia(
+  path: string,
+  cwd: string,
+  roots: string[],
+): Promise<MediaRefusal | undefined> {
+  const named = isAbsolute(path) || !isAbsolute(cwd)
+    ? normalize(path)
+    : resolve(cwd, path);
+  const placed = await placeInRoots(path, cwd, roots);
+  if (!("path" in placed)) return { why: placed.not, path: named };
+  const media = await openPanelMedia(path, cwd, roots);
+  if (!media) return { why: "not-media", path: named };
+  media.file.close();
+  return undefined;
+}
+
+/** A refusal in words: what the page shows, and the agent reads. */
+export function mediaRefusalText(refusal: MediaRefusal): string {
+  switch (refusal.why) {
+    case "missing":
+      return `not found: ${refusal.path}`;
+    case "outside":
+      return `not allowed (outside the session's directories): ${refusal.path}`;
+    case "link":
+      return `not allowed (a link that leads outside the session's ` +
+        `directories): ${refusal.path}`;
+    case "not-media":
+      return `not an image, video or sound helm serves (PNG, JPEG, GIF, ` +
+        `WebP, AVIF, MP4, WebM, MOV, MP3, WAV, OGG, FLAC, AAC): ${refusal.path}`;
+  }
+}

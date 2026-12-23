@@ -301,3 +301,20 @@ export function infoResponse(media: PanelMediaFile, now: number): Response {
     },
   );
 }
+
+/**
+ * Why a picture of a panel's page will not load, for that page to say in its
+ * place (`panelMediaMissing`): readable by the page, as an age is.
+ */
+export function missingResponse(missing: string): Response {
+  return new Response(JSON.stringify({ missing }), {
+    status: 404,
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "access-control-allow-origin": "null",
+    },
+  });
+}

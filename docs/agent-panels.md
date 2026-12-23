@@ -272,9 +272,13 @@ The second offers `{"cut": {"t": 73.4}, "note": "too dark"}`: a comment at a
 timecode, sent by helm's own Send as everything else is, with no primitive of
 its own.
 
+- A plain path in the `src` (or `poster`) of an `<img>`, `<video>`, `<audio>` or
+  `<source>` loads as media: `<img src="renders/a.png">` just works, in the page
+  and in an item's `preview` markup. See "Paths, and what is said when one will
+  not load" below.
 - `helm.media(path)` returns the address to put in a `src`, for a `<video>`, an
-  `<audio>` or an `<img>` the page draws itself. A relative path is taken from
-  the session's working directory.
+  `<audio>` or an `<img>` the page's script draws itself. A relative path is
+  taken from the session's working directory.
 - `<helm-media name src kind?>` draws the player (`kind` is `video`, `audio` or
   `image`; left out, the name's ending says). Its value is `{t}`, the seconds
   played to, kept across a reload, so a reloaded player is where it was. What is
@@ -342,7 +346,9 @@ no `connect-src`, so no fetch, socket or beacon.
   session's directories as written is refused before the disk is touched, so not
   even the time taken tells whether it exists. A link inside the directories
   that leads out is resolved and refused; only the agent could have put it
-  there, and it could ask the disk itself.
+  there, and it could ask the disk itself. (The page may ask its info route why
+  a path of its own failed, which says only what is safe to say: "Paths, and
+  what is said when one will not load", below.)
 
 **Checked.** `test/panel_media_test.ts`: the types, the scope, ranges, the
 capability (with, without, wrong, another panel's, ended), the policy, a
@@ -355,6 +361,77 @@ page asks for. In Safari and on a phone: "Safari and phones".
 `allowfullscreen`: helm's own Full screen shows the whole panel); a poster or
 thumbnail made by helm; media outside the session's directories, such as a
 child's.
+
+### Paths, and what is said when one will not load
+
+A picker whose every card showed a broken-image icon taught this: the agent
+wrote `"media": "models/x/renders/a.png"`, relative to the repository its shell
+had gone into, while its session worked in the folder above. helm took the path
+from the session's directory, found nothing, answered `404`, and the browser
+drew its broken icon. Nobody was told why: not the user, not the agent.
+
+So there is one rule for a path, and helm says when it is broken:
+
+- **Where a path is taken from.** An absolute path is itself. A relative one is
+  taken from the session's working directory (the `cwd` it started in, not where
+  a shell has `cd`'d since), as `helm.media` always took it. The one exception
+  is a plain `src` in a page given by `html_path`: it is taken from that page's
+  own directory, as a browser takes a relative URL, so a page beside its
+  `shots/` folder writes `<img src="shots/a.png">`. The page is told its
+  directory (`dir` beside the capability) and resolves it before asking.
+- **A plain `src` is media.** The bridge (`panel-page.ts`) rewrites a plain path
+  in `src` or `poster` of an `<img>`, `<video>`, `<audio>` or `<source>` to
+  `helm.media(path)`, as the parser and the page's script add them (a
+  `MutationObserver`), and `preview` markup with it. A scheme (`data:`,
+  `https:`), `//host`, `#…`, a helm route (`/panel-media/…`) or text a template
+  has not filled in (`${…}`, quotes, spaces) is left alone. The test is one,
+  `isMediaPath` in `panel-refs.ts`, and a test keeps the bridge's copy the same.
+- **Checked as the agent gives the page** (`panel-refs.ts`). `show_panel`,
+  `open_panel` and `update_panel` read the paths a page names where they can be
+  read without running it: an item's `media` and `image` (and plain `src` in its
+  `preview`), a `<helm-media>`'s `src`, a literal `helm.media("…")`, and plain
+  `src`s in the markup. If any would not be served, the call is refused, before
+  the user sees anything, with each path as helm took it and why:
+
+  ```
+  Not shown: a file this page shows by path would not load, so the user would
+  see a broken picture:
+  - not found: /Users/alice/Code/models/x/renders/a.png (named "models/x/renders/a.png")
+  A relative path is taken from your session's directory, /Users/alice/Code ...
+  ```
+
+  A `<helm-live>` feed is not checked (its file may not be written yet), nor a
+  path a script builds. A page that names no paths costs nothing: the host is
+  not asked.
+- **Said in words where it fails.** An `<img>` that will not load is hidden, and
+  a dashed note in its place says why: `Image not found: /…/a.png`,
+  `Image not allowed (outside the session's directories): /etc/x.png`,
+  `Image not an image … helm serves`, or, for an address, that a panel loads no
+  pictures from the network. The page learns why by asking its own info route
+  with `why=1` (`/panel-info/<panel>/<capability>?why=1&path=…`), which answers
+  a refusal with `{"missing": "<why>"}`.
+- **The agent is told once.** What the info route said is kept for the panel,
+  and the next send from it (the answer of a question, or a send from a panel
+  left open) carries one line per path, after the user's:
+  `(helm: the page
+  showed these in words, not as pictures, …)`. Then it is
+  forgotten.
+
+What this tells, and to whom. Asked without `why=1` every refusal is still the
+same bare `404`, and without the panel's capability nothing is said at all. With
+both, the page is told why of a path it names itself: `outside` is decided
+before the disk is touched, so it says nothing of what exists there, and inside
+the session's directories the agent can look for itself. What may be served is
+unchanged.
+
+**Checked.** `test/panel_images_test.ts`: what is read from a page and what is
+not; the reported page refused with where helm looked, and shown with the path
+from the session's directory or an absolute one; a page that is a file taking a
+plain `src` from its own directory; the info route's reason, only with `why=1`
+and the capability; the reason reaching the agent with the answer; and the
+bridge's path test against the host's. In a headless Chrome on the fake driver:
+plain `src`s in a page and in `preview` markup load, and one that is missing
+shows its note.
 
 ## Step 7, as built
 

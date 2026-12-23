@@ -44,7 +44,13 @@ import { imageType } from "./images.ts";
 import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
 import { panelPagePath, readPanelFile } from "./panel-file.ts";
-import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
+import {
+  mediaRefusalText,
+  openPanelMedia,
+  type PanelMediaFile,
+  refusePanelMedia,
+} from "./panel-media.ts";
+import { checkPanelMedia, mediaProblemsText } from "./panel-refs.ts";
 import {
   declarePanelFiles,
   MODEL_KINDS,
@@ -834,6 +840,9 @@ export interface HostOptions {
 }
 
 const TEXT_PREVIEW = 400;
+
+/** The most refused media paths kept for a panel's agent at once. */
+const MEDIA_MISSING_KEPT = 12;
 /** The least time between two updates of one CLI helm runs by itself. */
 const CLI_AUTO_UPDATE_MS = 30 * 60_000;
 /** How long a family's landing is reused before git is asked again. */
@@ -1462,6 +1471,11 @@ export class AgentHost implements HostApi {
   #waiters = new Map<string, (decision: PermissionDecision) => void>();
   /** Questions asked again above a session that asked them first. */
   #relays = new Relays();
+  /**
+   * What each panel's page could not show, by path, until its agent is told
+   * (`panelMediaMissing`).
+   */
+  #mediaMissing = new Map<string, Map<string, string>>();
   /** Each panel's newest auto send, by command id (`#panelSend`). */
   #autoNewest = new Map<string, string>();
   /** Per-session tails of the ordered command queue. */
@@ -3205,17 +3219,75 @@ export class AgentHost implements HostApi {
     panelId: string,
     path: string,
   ): Promise<PanelMediaFile | undefined> {
-    // Only a panel on show, and only where its own session works: read from
-    // the store, so it holds for a session whose process was released.
+    const session = this.#panelSession(panelId);
+    if (!session) return Promise.resolve(undefined);
+    return openPanelMedia(path, session.cwd, panelRoots(session));
+  }
+
+  /**
+   * The session of a panel on show, held or open, read from the store, so
+   * it holds for a session whose process was released.
+   */
+  #panelSession(panelId: string): StoredSession | undefined {
     const held = this.#store.heldAct(panelId);
     const sessionId = held
       ? (held.status === "pending" && held.toolName === PANEL_ACT
         ? held.sessionId
         : undefined)
       : this.#store.openPanel(panelId)?.sessionId;
-    const session = sessionId && this.#store.session(sessionId);
-    if (!session) return Promise.resolve(undefined);
-    return openPanelMedia(path, session.cwd, panelRoots(session));
+    return (sessionId && this.#store.session(sessionId)) || undefined;
+  }
+
+  async panelMediaMissing(
+    panelId: string,
+    path: string,
+  ): Promise<string | undefined> {
+    const session = this.#panelSession(panelId);
+    if (!session) return undefined;
+    const refusal = await refusePanelMedia(
+      path,
+      session.cwd,
+      panelRoots(session),
+    );
+    if (!refusal) return undefined;
+    const text = mediaRefusalText(refusal);
+    const kept = this.#mediaMissing.get(panelId) ?? new Map<string, string>();
+    if (kept.size < MEDIA_MISSING_KEPT || kept.has(path)) kept.set(path, text);
+    this.#mediaMissing.set(panelId, kept);
+    return text;
+  }
+
+  /**
+   * What a panel's page could not show since its agent was last told, as a
+   * line for the agent, once: the next send from the panel carries it.
+   */
+  #takeMediaMissing(panelId: string): string {
+    const kept = this.#mediaMissing.get(panelId);
+    this.#mediaMissing.delete(panelId);
+    if (!kept?.size) return "";
+    return "(helm: the page showed these in words, not as pictures, since " +
+      "they would not load. Fix the paths: a relative one is taken from " +
+      "your session's directory.\n" +
+      [...kept.values()].map((line) => `- ${line}`).join("\n") + ")";
+  }
+
+  panelPageDir(panelId: string, page?: string): string | undefined {
+    const held = this.#store.heldAct(panelId);
+    if (held) {
+      const path = held.status === "pending" && held.toolName === PANEL_ACT
+        ? held.input.htmlPath
+        : undefined;
+      return page === undefined && typeof path === "string" &&
+          isAbsolute(path)
+        ? dirname(path)
+        : undefined;
+    }
+    const htmlPath = this.#store.openPanelContent(panelId)?.source?.htmlPath;
+    if (!htmlPath || !isAbsolute(htmlPath)) return undefined;
+    const root = dirname(htmlPath);
+    if (page === undefined || page === basename(htmlPath)) return root;
+    const path = panelPagePath(root, page);
+    return path ? dirname(path) : undefined;
   }
 
   /** A panel on show's session and what its page may read. */
@@ -7922,6 +7994,7 @@ export class AgentHost implements HostApi {
       this.#heldChanged(sessionId);
       signal?.addEventListener("abort", () => {
         if (!this.#waiters.has(act.id)) return;
+        this.#mediaMissing.delete(act.id);
         this.#settleHeldAct(
           act.id,
           this.#stopped ? "orphaned" : "cancelled",
@@ -7989,6 +8062,15 @@ export class AgentHost implements HostApi {
           const now = this.#store.session(session.id) ?? session;
           return declarePanelFiles(files, now.cwd, panelRoots(now));
         },
+        checkMedia: async (html, pagePath) => {
+          const now = this.#store.session(session.id) ?? session;
+          const problems = await checkPanelMedia(html, {
+            cwd: now.cwd,
+            roots: panelRoots(now),
+            ...(pagePath ? { pageDir: dirname(pagePath) } : {}),
+          });
+          return problems.length ? mediaProblemsText(problems, now.cwd) : null;
+        },
       }),
       ...artifactTools({
         publish: (input) => this.#publishArtifact(session.id, input),
@@ -8044,6 +8126,8 @@ export class AgentHost implements HostApi {
     const panelInput = {
       title: input.title,
       html: input.html,
+      // Where a plain relative src in it is taken from (`panelPageDir`).
+      ...(input.htmlPath ? { htmlPath: input.htmlPath } : {}),
       ...(input.files?.length ? { files: input.files } : {}),
     };
     const act = this.#store.createHeldAct({
@@ -8073,6 +8157,7 @@ export class AgentHost implements HostApi {
       this.#waiters.set(act.id, (decision) => {
         const native = decision.native ?? {};
         const note = typeof native.note === "string" ? native.note : undefined;
+        const missing = this.#takeMediaMissing(act.id);
         resolve(
           decision.outcome === "allow"
             ? {
@@ -8081,8 +8166,13 @@ export class AgentHost implements HostApi {
                 ? { data: native.panelData }
                 : {}),
               ...(note ? { note } : {}),
+              ...(missing ? { missing } : {}),
             }
-            : { decision: "closed", ...(note ? { note } : {}) },
+            : {
+              decision: "closed",
+              ...(note ? { note } : {}),
+              ...(missing ? { missing } : {}),
+            },
         );
       });
       this.#heldChanged(sessionId);
@@ -8293,6 +8383,7 @@ export class AgentHost implements HostApi {
   ): void {
     this.#panelOf(sessionId, panelId);
     const panel = this.#store.closePanel(panelId)!;
+    this.#mediaMissing.delete(panelId);
     this.#append(
       sessionId,
       helmEvent(
@@ -8480,6 +8571,7 @@ export class AgentHost implements HostApi {
         ? `The user wrote in helm's own box beside the panel (their own ` +
           `words): "${note}"`
         : "",
+      this.#takeMediaMissing(panel.id),
     ].filter(Boolean).join("\n");
     const result = await this.#prompt(
       panel.sessionId,

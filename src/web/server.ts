@@ -18,6 +18,7 @@ import {
   mediaKey,
   mediaResponse,
   mintMediaCap,
+  missingResponse,
   PANEL_INFO,
   PANEL_MEDIA,
   panelInfoBase,
@@ -932,12 +933,16 @@ export function createHandler(options: WebServerOptions) {
     // The same right reads the files its agent declared (`panel-files.ts`).
     const sources = panelMediaSources(id, request.headers);
     const cap = sources ? mintMediaCap(panelMediaKey, id, now()) : undefined;
+    // Where a plain relative <img src> in a page that is a file is taken
+    // from, as a browser would: the page's own directory.
+    const dir = host.panelPageDir(id, named.page);
     const media = cap
       ? {
         base: panelMediaBase(id, cap),
         refreshMs: MEDIA_REFRESH_MS,
         files: panelFilesBase(id, cap),
         info: panelInfoBase(id, cap),
+        ...(dir ? { dir } : {}),
       }
       : undefined;
     const map = importMap(assets.files.vendor);
@@ -1040,7 +1045,15 @@ export function createHandler(options: WebServerOptions) {
     }
     const file = await host.panelMedia(named.panelId, path) ??
       await host.panelFile(named.panelId, path);
-    return file ? infoResponse(file, now()) : gone();
+    if (file) return infoResponse(file, now());
+    // The page's own picture would not load (`panel-page.ts`): it is told
+    // why, in words it shows in its place, and helm keeps it for the
+    // agent. Only a page holding the capability asks, of a path it names.
+    if (url.searchParams.get("why") === "1") {
+      const missing = await host.panelMediaMissing(named.panelId, path);
+      if (missing) return missingResponse(missing);
+    }
+    return gone();
   };
 
   /**

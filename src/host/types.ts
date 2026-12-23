@@ -4146,6 +4146,19 @@ export interface HostApi {
   /** Whether a panel on show has files declared for its page to read. */
   panelReads(panelId: string): boolean;
   /**
+   * Why a panel on show's page could not show the media `path` names, in
+   * words (`mediaRefusalText`), or undefined where it would be served or
+   * the panel is not on show. Said only to that panel's own page, and kept
+   * to tell its agent once, with what is next sent from the panel.
+   */
+  panelMediaMissing(panelId: string, path: string): Promise<string | undefined>;
+  /**
+   * The directory, whole, of a live panel's page (`page` under its root,
+   * else its entry): where a plain relative `<img src>` in it is taken
+   * from. Undefined for a page given inline.
+   */
+  panelPageDir(panelId: string, page?: string): string | undefined;
+  /**
    * A model, or a file it names beside it, for helm's own viewer of a model
    * a session's message names (`model-paths.ts`): under `directory`, inside
    * where the session works, models and textures only. Undefined otherwise.

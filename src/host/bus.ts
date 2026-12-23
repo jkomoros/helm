@@ -712,10 +712,12 @@ sessions at once. ${choice}
   ask them to start it as well (no question, AskUserQuestion or "needs
   your tap"), or they see one decision twice. End your turn, or carry on.
 - **When the user asks for a model, name it in spawn_session's \`model\` and
-  pass their words with \`relay\`.** Left out, the session runs on your own
-  model. One costlier than yours is held for the user's tap the same way, with
-  the model on its card. The result names the model the session got: check
-  it against what was asked.
+  pass their words with \`relay\`.** A model the user named in those words
+  (or in their latest message to you, typed in the last few hours) starts at
+  once, with no second tap. Left out, the session runs on your own model. One
+  costlier than yours that the user did not name is held for their tap the
+  same way, with the model on its card. The result names the model the
+  session got: check it against what was asked.
 - **When the user asks for "a new session" or a top-level one, pass
   \`topLevel: true\`.** It is held for their tap, and once started it is a
   session of their own, not your child: it never reports to you.
@@ -1588,9 +1590,11 @@ export class Bus {
           "5-hour limit when it can. For work in another repository, set " +
           "`cwd` to it: helm holds the session for the user's one tap. " +
           "A `model` costlier than yours, or `topLevel`, is held for the " +
-          "user's tap the same way. When the user asked for a model, name " +
-          "it in `model` and pass their words with `relay`; the result says " +
-          "the model the session got. " +
+          "user's tap the same way, unless the user's own words named that " +
+          "model lately. When the user asked for a model, name it in " +
+          "`model` and always pass their words with `relay`: a model they " +
+          "named starts with no second tap. The result says the model the " +
+          "session got. " +
           "To start sessions as part of a plan or pitch, propose them " +
           "before you mark it, in the same turn: the user's Approve of the " +
           "mark starts them. " +

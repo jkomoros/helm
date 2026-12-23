@@ -90,6 +90,7 @@ import {
   narrowestOf,
   oneLine,
   type SpawnRequest,
+  typedWords,
   wider,
 } from "./bus.ts";
 import { renamedEvent } from "./rename.ts";
@@ -116,6 +117,7 @@ import {
   familyAlias,
   familyOf,
   offeredModel,
+  wordsNameModel,
 } from "../shared/offered-model.ts";
 import {
   BURN_KINDS as METERED_KINDS,
@@ -369,7 +371,7 @@ import {
   goalToldEvent,
 } from "./goal.ts";
 import type { BoardLookup } from "./board.ts";
-import type { PullSummary } from "./types.ts";
+import type { PullSummary, RelayedWords } from "./types.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -450,6 +452,14 @@ import { routeCandidates } from "../shared/session-match.ts";
  * stops to settle, unless the reset is nearer than that.
  */
 const RANK_SETTLE_MS = 2 * 60_000;
+
+/**
+ * How lately the user's words must have named a model for a costlier child
+ * on it to start without their tap: long enough for an agent to get to the
+ * spawn after a long turn, short enough that a choice made for other work
+ * does not carry over.
+ */
+const USER_NAMED_MODEL_FRESH_MS = 6 * 60 * 60_000;
 import { shownDir } from "./real-dir.ts";
 import {
   Indicator,
@@ -9308,13 +9318,15 @@ export class AgentHost implements HostApi {
    * agent spends the user's quota, and may not choose to spend it faster
    * than the user chose for it: one that costs more (or may) comes back
    * with `costlier`, and the child is only proposed, started on the user's
-   * yes. Where the parent's model has no name that tells its cost, the
+   * yes, unless the user's own recent words already named that model
+   * (`#userNamedModel`). Where the parent's model has no name that tells its cost, the
    * choice stands; where it is not one helm offers by any id, a child that
    * names none gets the provider's default.
    */
   async #childModel(
     parent: StoredSession,
     asked?: string,
+    relay?: RelayedWords,
   ): Promise<
     { model?: string; costlier?: { model: string; over: string | null } }
   > {
@@ -9347,7 +9359,14 @@ export class AgentHost implements HostApi {
       );
     };
     const [wanted, has] = [cost(asked), cost(parent.model)];
-    if (has !== null && (wanted === null || wanted > has)) {
+    if (
+      has !== null && (wanted === null || wanted > has) &&
+      !this.#userNamedModel(parent, relay, [
+        asked,
+        offeredModel(offered, asked)?.resolved,
+        offeredModel(offered, asked)?.label,
+      ])
+    ) {
       // Only the user gives a session a costlier model: held for their yes.
       return {
         model: asked,
@@ -9355,6 +9374,34 @@ export class AgentHost implements HostApi {
       };
     }
     return { model: asked };
+  }
+
+  /**
+   * Whether the user's own words, typed lately, name a model: the words a
+   * spawn carries as `relay`, or the newest the user typed to the session
+   * itself. Either is helm's own record of what the user typed, never an
+   * agent's say-so, so a costlier child they asked for by name starts
+   * without asking them again. Old words do not count: a model named hours
+   * ago was a choice for then.
+   */
+  #userNamedModel(
+    session: StoredSession,
+    relay: RelayedWords | undefined,
+    names: readonly (string | null | undefined)[],
+  ): boolean {
+    const fresh = (at: string) =>
+      this.#now() - Date.parse(at) <= USER_NAMED_MODEL_FRESH_MS;
+    if (relay && fresh(relay.saidAt) && wordsNameModel(relay.text, names)) {
+      return true;
+    }
+    const typed = this.#store.newestOfKinds(
+      session.id,
+      ["helm.prompt"],
+      Number.MAX_SAFE_INTEGER,
+      50,
+    ).find(humanTyped);
+    return !!typed && isRecord(typed.native) && fresh(typed.ts) &&
+      wordsNameModel(typedWords(typed.native), names);
   }
 
   /**
@@ -9378,7 +9425,11 @@ export class AgentHost implements HostApi {
           `can change it.`,
       );
     }
-    const chosen = across ? {} : await this.#childModel(parent, request.model);
+    const chosen = across ? {} : await this.#childModel(
+      parent,
+      request.model,
+      request.relay,
+    );
     const model = chosen.model;
     if (chosen.costlier) request = { ...request, costlier: chosen.costlier };
     // Every child runs on the everyday profile `#startProfile` picks, on

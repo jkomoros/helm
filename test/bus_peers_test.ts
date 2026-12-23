@@ -325,6 +325,8 @@ Deno.test("an archived session, and one under it, take no peer's message", async
   const { host, driver, start, spawn, finish, execute } = await rig();
   const lead = await start();
   const child = await spawn(lead);
+  // At rest, so it is put away with its lead, not made the user's own.
+  finish(child, "done");
   const other = await start("another piece of work");
   finish(other, "idle");
   await settle();

@@ -1,6 +1,6 @@
 // From a devil's-advocate review of the bus where it meets what landed around
 // it: detach, and families that mix providers.
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
@@ -276,14 +276,18 @@ for (const how of ["interrupt", "archive"] as const) {
     await execute(
       how === "interrupt"
         ? { kind: "interrupt", sessionId: root }
-        : { kind: "archive", sessionId: root, archived: true },
+        // Archive with no choice keeps live work in view (#keepLiveWork);
+        // the user's "all" stops it.
+        : { kind: "archive", sessionId: root, archived: true, family: "all" },
     );
     await settle();
-    assertEquals(
-      agy.calls.filter((c) => c.method === "cancel" && c.id === grandchild)
-        .length,
-      1,
-    );
+    // Once by an interrupt; "all" may stop it again as each above it is
+    // archived.
+    const cancels = agy.calls.filter((c) =>
+      c.method === "cancel" && c.id === grandchild
+    )
+      .length;
+    assert(how === "interrupt" ? cancels === 1 : cancels >= 1, `${cancels}`);
     await host.stop();
   });
 }

@@ -1097,11 +1097,18 @@ Deno.test("what an archived session is owed is held, and given when it is unarch
   const parent = await start();
   const child = await spawn(parent);
   finish(parent, "idle");
-  await execute({ kind: "archive", sessionId: parent, archived: true });
-  await settle();
-  // Archiving stopped the child. The user has it finish the work after all.
+  // The user stops the family, then archives the head: the child, at rest,
+  // is put away with it, its report still owed.
+  await execute({ kind: "interrupt", sessionId: parent });
   driver.emit(child, { type: "result", subtype: "error_during_execution" });
   await settle();
+  await execute({ kind: "archive", sessionId: parent, archived: true });
+  await settle();
+  assertEquals(
+    host.listSessions().find((s) => s.id === child)!.parentId,
+    parent,
+  );
+  // The user has it finish the work after all.
   await execute({ kind: "prompt", sessionId: child, text: "finish up" });
   const up = await driver.tool(child, "send_message", {
     to: "parent",
@@ -1150,14 +1157,23 @@ Deno.test("the user stopping or archiving a session stops what it started, and t
   assertEquals(status(host, parent), "idle");
   assertEquals(status(host, child), "idle");
 
-  // Archiving does the same to a family at work.
+  // Archiving it and all does the same to a family at work.
   await execute({ kind: "prompt", sessionId: parent, text: "again" });
   await driver.tool(parent, "send_message", { to: child, text: "again" });
   driver.calls = [];
-  await execute({ kind: "archive", sessionId: parent, archived: true });
+  await execute({
+    kind: "archive",
+    sessionId: parent,
+    archived: true,
+    family: "all",
+  });
   await settle();
   assertEquals(
-    driver.calls.filter((c) => c.method === "cancel").map((c) => c.id),
+    [
+      ...new Set(
+        driver.calls.filter((c) => c.method === "cancel").map((c) => c.id),
+      ),
+    ],
     [child],
   );
   await host.stop();

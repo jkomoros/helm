@@ -78,9 +78,12 @@ Deno.test("archiving just this one: its live children become the user's own and 
   await r.host.stop();
 });
 
-Deno.test("an archive with no family given puts the family away as before", async () => {
+Deno.test("an archive with no family given puts the family at rest away, and makes work in hand the user's own", async () => {
   const r = await rig();
-  const { parent, child } = await family(r);
+  const { parent, child, grandchild } = await family(r);
+  // The child is at rest; the grandchild under it still works.
+  r.finish(child, "handed out");
+  await settle();
   const receipt = await r.execute({
     kind: "archive",
     sessionId: parent,
@@ -88,8 +91,21 @@ Deno.test("an archive with no family given puts the family away as before", asyn
   });
   assertEquals(receipt.status, "succeeded");
   assertEquals(receipt.result?.archivedIds, [parent]);
-  assertEquals(session(r, child).parentId, parent);
+  // The topmost live session above the work is detached, with it.
+  assertEquals(session(r, child).parentId, null);
   assertEquals(session(r, child).archived, false);
+  assertEquals(session(r, grandchild).parentId, child);
+
+  // With nothing in hand, the family is put away as before.
+  const quiet = await family(r);
+  // Bottom up: a report wakes the session above it.
+  r.finish(quiet.grandchild, "done");
+  await settle();
+  r.finish(quiet.child, "done");
+  await settle();
+  await r.execute({ kind: "archive", sessionId: quiet.parent, archived: true });
+  assertEquals(session(r, quiet.child).parentId, quiet.parent);
+  assertEquals(session(r, quiet.child).archived, false);
   await r.host.stop();
 });
 

@@ -2444,6 +2444,14 @@ export class AgentHost implements HostApi {
       if (kept.has(act.sessionId)) continue;
       pending.set(act.sessionId, [...pending.get(act.sessionId) ?? [], act]);
     }
+    // What was at work as the last helm stopped, before this start marks
+    // it idle.
+    const atWork = new Set(
+      sessions.filter((one) =>
+        one.status === "working" || one.status === "waiting" ||
+        one.status === "listening"
+      ).map((one) => one.id),
+    );
     const detached = new Set<string>();
     for (const session of sessions) {
       const acts = pending.get(session.id) ?? [];
@@ -2629,6 +2637,19 @@ export class AgentHost implements HostApi {
     // What an archived orchestrator left live goes to the one in use, before
     // anything is resumed or reported.
     this.#adoptOrphans();
+    // One still at work under an archived session (as a helm from before
+    // #keepLiveWork could leave it: cut off, held, or parked) is the user's
+    // own from here, so it is resumed or woken in view. Left under it, it
+    // would wait unseen for ever, with nobody to wake it.
+    this.#bringIntoView(
+      sessions.filter((one) =>
+        !one.archived && one.role !== "claims" &&
+        (atWork.has(one.id) || this.#waits.openOf(one.id) !== null)
+      ),
+      (above) =>
+        `helm restarted while it had work in hand under “${above.title}”, ` +
+        "which is archived, so it is now a session of your own",
+    );
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -2636,19 +2657,15 @@ export class AgentHost implements HostApi {
       return;
     }
     for (const [id, as] of interrupted) {
-      // Work handed out by a session the user has since archived does not
-      // start up again with helm.
-      if (
-        this.#store.session(id)?.parentId &&
-        this.#bus?.lineage(id).some((above) => above.archived)
-      ) {
+      const self = this.#store.session(id);
+      // A session the user archived does not start up again with helm.
+      if (self?.archived) {
         this.#append(
           id,
           helmEvent(
             "helm.note",
             "system",
-            "helm restarted; not continued, since this session or one " +
-              "above it is archived",
+            "helm restarted; not continued, since this session is archived",
             {},
           ),
         );
@@ -7290,7 +7307,9 @@ export class AgentHost implements HostApi {
     if (family === "all") {
       for (const one of live) this.#refuseOrchestratorArchive(one);
       // Each through the one archive, which stops what it is running.
-      for (const one of live) this.#archive(one.id, true, issuedBy);
+      for (const one of live) {
+        this.#archive(one.id, true, issuedBy, { withFamily: true });
+      }
       return [session.id, ...live.map((one) => one.id)];
     }
     // Just this one: the topmost live sessions below it become the user's
@@ -7316,7 +7335,12 @@ export class AgentHost implements HostApi {
     return [session.id];
   }
 
-  #archive(sessionId: string, archived: boolean, issuedBy: string): void {
+  #archive(
+    sessionId: string,
+    archived: boolean,
+    issuedBy: string,
+    options: { withFamily?: boolean } = {},
+  ): void {
     const session = this.#requireSession(sessionId);
     if (archived) this.#refuseOrchestratorArchive(session);
     // Archive is the stronger: it clears a park, and unarchiving does not
@@ -7367,6 +7391,12 @@ export class AgentHost implements HostApi {
     ) {
       void this.#reap(sessionId, session.cwd);
     }
+    // Live work below it is not put away out of sight: see #keepLiveWork.
+    // The user's "Archive it and all" archives each below it as well, in no
+    // set order, so nothing below is taken out of that.
+    if (archived && !session.archived && !options.withFamily) {
+      this.#keepLiveWork(sessionId);
+    }
     // An archived session's family goes quiet with it: nothing it
     // started keeps working, or sending, where the user no longer looks.
     if (archived) this.#stopFamily(sessionId, true);
@@ -7375,6 +7405,71 @@ export class AgentHost implements HostApi {
       // An orchestrator brought back may be the one in use again.
       if (session.role === "orchestrator") this.#adoptOrphans();
     }
+  }
+
+  /**
+   * The sessions below one just archived that still have work in hand (a
+   * turn, background commands, a wait of their own) become the user's own,
+   * as "Archive just this one" makes them, so that work goes on in view,
+   * reports to the user, and is resumed after a restart. Stopping them is
+   * not enough: a background command's end starts a new turn, and that turn
+   * would run out of sight, reporting to a session nobody reads, until a
+   * restart dropped it. The user's "Archive it and all" archives them first,
+   * and so leaves none here. The rest, at rest, are put away with it.
+   */
+  #keepLiveWork(sessionId: string): void {
+    if (!this.#bus) return;
+    this.#bringIntoView(
+      this.#bus.descendants(sessionId).filter((one) =>
+        !one.archived && one.role !== "claims" && this.#hasWorkInHand(one)
+      ),
+      () =>
+        "The session that started it was archived while it still had " +
+        "work in hand, so it is now a session of your own",
+    );
+  }
+
+  /**
+   * Each of `sessions` that is not archived but sits under an archived one
+   * is brought into view: the topmost session above it below the archived
+   * one is detached, its own children with it, as the user's own, with
+   * `line` in its log. Each is detached once; detaching clears its parent,
+   * so nothing here repeats.
+   */
+  #bringIntoView(
+    sessions: readonly StoredSession[],
+    line: (above: StoredSession) => string,
+  ): void {
+    if (!this.#bus) return;
+    const tops = new Map<string, StoredSession>();
+    for (const one of sessions) {
+      const chain = this.#bus.lineage(one.id);
+      const at = chain.findIndex((each) => each.archived);
+      // Archived itself, or nothing above it archived.
+      if (at <= 0) continue;
+      tops.set(chain[at - 1].id, chain[at]);
+    }
+    for (const [id, above] of tops) {
+      try {
+        this.#bus.detach(id, HELM_ISSUER, "the session above it is archived");
+      } catch (error) {
+        if (!(error instanceof BusError)) throw error;
+        continue;
+      }
+      this.#append(id, helmEvent("helm.note", "system", line(above), {}));
+      const fresh = this.#store.session(id);
+      if (fresh) {
+        this.#notify({ type: "session", session: this.#report(fresh) });
+      }
+    }
+  }
+
+  /** A turn, a background command or a wait of its own is open. */
+  #hasWorkInHand(session: StoredSession): boolean {
+    return session.status === "working" || session.status === "waiting" ||
+      session.status === "listening" ||
+      this.#activityOf(session).running().length > 0 ||
+      this.#waits.openOf(session.id) !== null;
   }
 
   /**

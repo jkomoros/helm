@@ -77,3 +77,35 @@ export function offeredModel(
   }
   return best?.model;
 }
+
+/**
+ * Whether words name a model: one of its names (`claude-fable-5-2`,
+ * `Fable 5.2`) appears in them, or the family any of them is of (`fable`),
+ * as a whole word, case aside.
+ *
+ * Why: a child on a costlier model is held for the user's tap, but where
+ * the user's own words already asked for that model the tap only asks them
+ * twice. A family name is enough: "start it on fable" chose Fable, whatever
+ * version the profile resolves it to.
+ */
+export function wordsNameModel(
+  words: string,
+  names: readonly (string | null | undefined)[],
+): boolean {
+  const text = words.toLowerCase();
+  const wanted = new Set<string>();
+  for (const name of names) {
+    const trimmed = name?.trim().toLowerCase();
+    if (!trimmed) continue;
+    wanted.add(trimmed);
+    const family = familyOf(trimmed);
+    if (family) wanted.add(family);
+  }
+  for (const name of wanted) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(text)) {
+      return true;
+    }
+  }
+  return false;
+}

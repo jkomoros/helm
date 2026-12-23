@@ -5,7 +5,7 @@
 // or on another that offers the model.
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import type { ModelDescription } from "../src/host/types.ts";
-import { offeredModel } from "../src/shared/offered-model.ts";
+import { offeredModel, wordsNameModel } from "../src/shared/offered-model.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";
 
 function model(id: string, resolved: string | null = id): ModelDescription {
@@ -178,4 +178,15 @@ Deno.test("a costlier model is still held when the parent's model is an alias", 
   assertEquals(r.startsOf(child), []);
   assertEquals(r.session(child).busVetProposed, true);
   await r.host.stop();
+});
+
+Deno.test("words name a model by its id, label or family, as a whole word", () => {
+  const fable = ["fable", "claude-fable-5-2", "Fable 5.2"];
+  assert(wordsNameModel("start it on Fable", fable));
+  assert(wordsNameModel("use claude-fable-5-2 please", fable));
+  assert(wordsNameModel("I asked for FABLE 5.2.", fable));
+  assert(wordsNameModel("run opus", ["claude-opus-5-5"]));
+  assert(!wordsNameModel("start a child for this", fable));
+  assert(!wordsNameModel("a fabled result", fable));
+  assert(!wordsNameModel("use opus", fable));
 });

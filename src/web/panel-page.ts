@@ -93,6 +93,11 @@ export interface PanelPageMedia {
   files?: string;
   /** Where to ask a file's age (`PANEL_INFO`), less the `?path=`. */
   info?: string;
+  /**
+   * The page's own directory, whole, where it is a file: a plain relative
+   * `src` in it is taken from there, as a browser would.
+   */
+  dir?: string;
 }
 
 /**
@@ -312,6 +317,123 @@ const BRIDGE = `<script>
       },
     }),
   });
+  // A plain path in an <img>, <video>, <audio> or <source> loads as this
+  // page's media, as helm.media(path) would (docs/agent-panels.md, Step 6):
+  // a relative one from the page's own directory where the page is a file,
+  // else from the session's. Addresses, data and helm's routes stay as they
+  // are. The test is panel-refs.ts's isMediaPath, which helm checks the
+  // page's paths with as the agent gives it.
+  const isPath = (text) => text !== "" && !/^[a-z][a-z0-9+.-]*:/i.test(text) &&
+    !text.startsWith("//") && !text.startsWith("#") &&
+    !/^\\/panel-[a-z]+\\//.test(text) && !/[\\s'"\`<>{}+$\\\\]/.test(text);
+  const pathOf = (text) => {
+    if (!media || !isPath(text)) return null;
+    if (text.startsWith("/") || !media.dir) return text;
+    const parts = media.dir.split("/");
+    for (const part of text.split("/")) {
+      if (part === "" || part === ".") continue;
+      if (part === "..") { if (parts.length > 1) parts.pop(); } else parts.push(part);
+    }
+    return parts.join("/");
+  };
+  const MEDIA_TAGS = "img, video, audio, source";
+  const adopt = (node) => {
+    for (const name of ["src", "poster"]) {
+      const raw = node.getAttribute(name);
+      const path = raw === null ? null : pathOf(raw.trim());
+      if (path === null) continue;
+      if (name === "src") node.setAttribute("data-helm-path", raw.trim());
+      node.setAttribute(name, helm.media(path));
+      const holder = node.parentElement;
+      if (node.localName === "source" && holder &&
+        (holder.localName === "video" || holder.localName === "audio")) {
+        holder.load();
+      }
+    }
+  };
+  if (media) {
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes") {
+          if (record.target.matches(MEDIA_TAGS)) adopt(record.target);
+          continue;
+        }
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.matches(MEDIA_TAGS)) adopt(node);
+          for (const each of node.querySelectorAll(MEDIA_TAGS)) adopt(each);
+        }
+      }
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["src", "poster"],
+    });
+  }
+  // A picture that will not load is said in words in its place, never a
+  // broken icon: why, as helm says it, which helm also keeps for the agent.
+  const failed = new WeakMap();
+  const sayInstead = (node, text) => {
+    let note = node.nextElementSibling;
+    if (!note || !note.classList.contains("helm-missing")) {
+      note = document.createElement("div");
+      note.className = "helm-missing";
+      note.setAttribute("role", "img");
+      node.after(note);
+    }
+    note.textContent = text;
+    note.title = text;
+    node.style.display = "none";
+    node.addEventListener("load", () => {
+      note.remove();
+      node.style.display = "";
+    }, { once: true });
+  };
+  addEventListener("error", (event) => {
+    const node = event.target;
+    if (!(node instanceof HTMLImageElement)) return;
+    const src = node.getAttribute("src") || "";
+    if (!src || failed.get(node) === src) return;
+    failed.set(node, src);
+    const ask = media ? media.base + "?path=" : null;
+    if (!ask || !src.startsWith(ask)) {
+      sayInstead(node, "Image not loaded: " + src + ". A panel shows " +
+        "images by a path in the session's directory, or inline data:, " +
+        "never from the network.");
+      return;
+    }
+    let path = node.getAttribute("data-helm-path");
+    if (!path) {
+      try {
+        path = decodeURIComponent(src.slice(ask.length));
+      } catch {
+        path = src;
+      }
+    }
+    const name = path.split("/").pop();
+    if (!media.info) {
+      sayInstead(node, "Image not found: " + name);
+      return;
+    }
+    fetch(media.info + "?why=1&path=" + encodeURIComponent(path), {
+      cache: "no-store",
+    }).then(async (response) => {
+      if (node.getAttribute("src") !== src) return;
+      if (response.ok) {
+        // It is there and served: only a picture this browser cannot draw.
+        if (node.complete && node.naturalWidth === 0) {
+          sayInstead(node, "Image could not be drawn: " + name);
+        }
+        return;
+      }
+      const body = await response.json().catch(() => null);
+      const missing = body && typeof body.missing === "string"
+        ? body.missing
+        : "not found: " + path;
+      sayInstead(node, "Image " + missing);
+    }, () => sayInstead(node, "Image not found: " + name));
+  }, true);
   addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const message = event.data;
@@ -407,6 +529,11 @@ const BRIDGE = `<script>
 </script>
 <style>
 :root { color-scheme: light dark; }
+.helm-missing { display: flex; align-items: center; justify-content: center;
+  box-sizing: border-box; min-height: 4em; padding: 10px 12px;
+  border: 1px dashed var(--line, #8888); border-radius: 6px;
+  color: var(--muted, inherit); font: 12px/1.4 system-ui, sans-serif;
+  text-align: center; overflow-wrap: anywhere; }
 body { margin: 0; padding: 8px; font: 14px/1.45 system-ui, sans-serif;
   color: var(--text); background: transparent; }
 </style>

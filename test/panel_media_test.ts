@@ -297,16 +297,16 @@ Deno.test("a panel's page plays its session's media in ranges, with its capabili
     })).sessionId!;
   const id = await start(dir);
   const other = await start(elsewhere);
-  const open = async (session: string) => {
+  const open = async (session: string, src = "renders/take a.mp4") => {
     const opened = await r.driver.tool(session, "open_panel", {
       title: "Pick a take",
-      html: "<helm-media name='cut' src='renders/take a.mp4'></helm-media>",
+      html: `<helm-media name='cut' src='${src}'></helm-media>`,
     });
     assertEquals(opened.isError, false, opened.text);
     return /id (\S+)\./.exec(opened.text)![1];
   };
   const panel = await open(id);
-  const otherPanel = await open(other);
+  const otherPanel = await open(other, "other.mp4");
 
   const { base: mediaBase, policy } = await r.mediaBase(panel);
   assert(mediaBase.startsWith(`/panel-media/${panel}/`), mediaBase);
@@ -527,7 +527,10 @@ Deno.test("a waiting panel's page is given its media too", async () => {
     title: "Pick",
     html: "<img id=p><script>p.src = helm.media('poster.png')</script>",
   });
-  await Promise.resolve();
+  // helm looks at the media the page names before it holds it.
+  while (!r.host.pendingHeldActs().length) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
   const [act] = r.host.pendingHeldActs();
   const { base } = await r.mediaBase(act.id);
   const url = `${r.base}${base}?path=poster.png`;

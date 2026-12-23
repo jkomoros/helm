@@ -2035,7 +2035,9 @@ export class Bus {
         "Shorthand for park_until with one ci-green condition: helm wakes " +
           "this session when a repository's main goes green again on CI. " +
           "Use it when you cannot land because main is red, then end your " +
-          "turn: do not poll. Says at once if main is green already.",
+          "turn: do not poll. Green means CI on main's newest commit " +
+          "finished green: while it runs, or if it failed, the session " +
+          "parks. Says at once if it is green already.",
         {
           repo: {
             type: "string",
@@ -2083,7 +2085,8 @@ export class Bus {
               '{"kind": "user", "action": what the user is to do, in one ' +
               'line, "after"?: true (their step comes after another ' +
               "condition here, so Needs you does not list it until then)}; " +
-              '{"kind": "ci-green", "repo"?: owner/name} (its main); ' +
+              '{"kind": "ci-green", "repo"?: owner/name} (CI on its ' +
+              "main's newest commit finished green; pending or red waits); " +
               '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
               '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
               '"landed", "ref": a commit or branch} (on its main, in this ' +

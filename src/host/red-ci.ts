@@ -570,6 +570,17 @@ export interface RedCiOptions {
   /** `repo`'s main was seen green: its waits fire. */
   green?: (repo: string) => void;
   /**
+   * How CI on the newest commit of `repo`'s main stands
+   * (`MergeChecks.head`, the archive gate's reading): what `ci-green` waits
+   * and `ciOf` go by, since the runs' verdict is the last finished one's,
+   * which right after a merge is the commit before's. Null when gh cannot
+   * say. Left out, the runs' verdict is used.
+   */
+  head?: (
+    repo: string,
+    root: string,
+  ) => Promise<{ sha: string; state: Verdict["state"] } | null>;
+  /**
    * Quiet mode's demo holds the watch: no polling, no chime, no fixer
    * (docs/quiet.md). It looks again once the demo ends.
    */
@@ -653,17 +664,25 @@ export class RedCiWatch {
         !this.#row(repo)?.off;
       if (!shows && !waited.has(repo)) continue;
       read.add(repo);
-      const verdict = await this.#look(repo, root);
-      if (verdict === "gh-unusable") break;
-      if (!verdict) continue;
-      if (shows) {
+      let verdict: Verdict | null = null;
+      if (shows || !this.#options.head) {
+        const looked = await this.#look(repo, root);
+        if (looked === "gh-unusable") break;
+        verdict = looked;
+      }
+      if (shows && verdict) {
         await this.#apply(repo, root, verdict);
         // Pending too: a fix that landed is shown while its CI runs.
         if (verdict.state !== "green") {
           await this.#lookForOwner(repo, root, verdict);
         }
       }
-      if (verdict.state === "green") this.#options.green?.(repo);
+      if (!waited.has(repo)) continue;
+      // A wait goes by main's newest commit, not the last finished run.
+      const state = this.#options.head
+        ? (await this.#options.head(repo, waited.get(repo)!))?.state
+        : verdict?.state;
+      if (state === "green") this.#options.green?.(repo);
     }
     this.#active = active;
     this.#settleFixers();
@@ -1101,6 +1120,8 @@ export class RedCiWatch {
     }
     // gh -R names the repository; any directory of the session's will do.
     const root = named === own ? session.repoRoot : session.cwd;
+    const head = await this.#options.head?.(named, root);
+    if (head) return { repo: named, root, state: head.state };
     const verdict = await this.#look(named, root);
     if (verdict === "gh-unusable") {
       throw new RedCiError(
@@ -1108,7 +1129,10 @@ export class RedCiWatch {
         `helm cannot read CI: ${this.#problem ?? "gh failed"}.`,
       );
     }
-    return { repo: named, root, state: verdict?.state ?? null };
+    // Where the head could not be read, the runs only say why: their
+    // verdict is not the newest commit's.
+    const state = this.#options.head ? null : verdict?.state ?? null;
+    return { repo: named, root, state };
   }
 
   /**

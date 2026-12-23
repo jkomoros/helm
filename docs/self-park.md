@@ -99,7 +99,7 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `time`          | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                                             | within 15 s               |
 | `session`       | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving                                  | at once                   |
 | `user`          | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes                              | at once                   |
-| `ci-green`      | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it                              | every 5 min               |
+| `ci-green`      | `repo?`, `branch?` (default: the default branch)  | the newest commit's check runs, on the red-CI watch's tick               | every 5 min               |
 | `pr`            | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                                                | every 10 min              |
 | `landed`        | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`                                  | every 10 min              |
 | `branch-landed` | `repo?`, `branch`                                 | `gh pr list --head --state merged`; the tip vs. main by `gh api compare` | every 10 min              |

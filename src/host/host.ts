@@ -2100,6 +2100,7 @@ export class AgentHost implements HostApi {
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
       waited: () => this.#waits.ciWaited(),
       green: (repo) => this.#waits.ciGreen(repo),
+      head: (repo, root) => this.#mergeChecks.head(repo, root),
       held: () => this.#quiet.demo() || this.#draining,
     });
     const redCi = this.#redCi;

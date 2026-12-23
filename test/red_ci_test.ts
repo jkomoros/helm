@@ -618,20 +618,34 @@ Deno.test("waits from the old table are taken once, to be made waits", () => {
   assertEquals(watch.takeLegacyWaits(), []);
 });
 
-Deno.test("wait_for_green through the bus: a quiet wait, and green wakes the agent", async () => {
+Deno.test("wait_for_green through the bus: judged on main's newest commit, a quiet wait, and green wakes the agent", async () => {
   const { rig, settle } = await import("./bus-rig.ts");
   const { waitsOnYou } = await import("../src/client/attention.ts");
-  let runs: RunRow[] = [run("lint", "ok", "2026-12-16T14:00:00Z", "success")];
-  const fake: Runner = (program, args) =>
-    Promise.resolve(
-      program === "git"
-        ? { ok: true, stdout: "https://github.com/acme/app.git\n", stderr: "" }
-        : args[0] === "repo"
-        ? { ok: true, stdout: "main\n", stderr: "" }
-        : args[0] === "run"
-        ? { ok: true, stdout: JSON.stringify(runs), stderr: "" }
-        : { ok: false, stdout: "", stderr: "no" },
-    );
+  // The runs' verdict is green throughout: the last finished run passed.
+  // Only the newest commit's own checks may say otherwise.
+  const runs: RunRow[] = [
+    run("lint", "old", "2025-12-31T23:00:00Z", "success"),
+  ];
+  let head = "a1d0000";
+  let landed = "2025-12-31T23:00:00Z";
+  const checks: Record<string, Record<string, unknown>[]> = {
+    a1d0000: [{ name: "lint", status: "completed", conclusion: "success" }],
+  };
+  const fake: Runner = (program, args) => {
+    const line = args.join(" ");
+    const ok = (stdout: string) =>
+      Promise.resolve({ ok: true, stdout, stderr: "" });
+    if (program === "git") return ok("https://github.com/acme/app.git\n");
+    if (args[0] === "repo") return ok("main\n");
+    if (args[0] === "run") return ok(JSON.stringify(runs));
+    if (line.startsWith("api repos/acme/app/commits/main ")) {
+      return ok(`${head} ${landed}\n`);
+    }
+    const sha = /^api repos\/acme\/app\/commits\/(\w+)\/check-runs/
+      .exec(line)?.[1];
+    if (sha) return ok(JSON.stringify({ check_runs: checks[sha] ?? [] }));
+    return Promise.resolve({ ok: false, stdout: "", stderr: "no" });
+  };
   const r = await rig({
     run: fake,
     redCi: { enabled: true, pollMinutes: 60, off: [] },
@@ -641,27 +655,67 @@ Deno.test("wait_for_green through the bus: a quiet wait, and green wakes the age
   const now = await r.driver.tool(id, "wait_for_green", {});
   assertEquals(now.isError, false, now.text);
   assertStringIncludes(now.text, "Not parked");
-  runs = red();
+
+  // A merge lands: its commit has no checks yet, then one running. The
+  // commit before was green, and so are the runs, yet it is not met.
+  head = "eeee001";
+  landed = new Date(r.clock.now).toISOString();
+  const fresh = await r.driver.tool(id, "wait_for_green", {});
+  assertEquals(fresh.isError, false, fresh.text);
+  assertStringIncludes(fresh.text, "Parked until: main green on CI");
+  assertStringIncludes(fresh.text, "acme/app's main is pending");
+  checks.eeee001 = [{ name: "lint", status: "in_progress", conclusion: null }];
+  r.clock.now += 60_000;
   const called = await r.driver.tool(id, "wait_for_green", {});
   assertEquals(called.isError, false, called.text);
   assertStringIncludes(called.text, "Parked until: main green on CI");
-  r.finish(id, "Can't land: main is red.");
+  r.finish(id, "Can't land: CI on main is still running.");
   await settle();
   const row = () => r.host.listSessions().find((s) => s.id === id)!;
   assertEquals(row().wait?.summary, "main green on CI");
   assertEquals(waitsOnYou(row(), 0), false);
-
-  runs = [run("lint", "fixed", "2026-12-16T14:50:00Z", "success"), ...runs];
   const prompts = () =>
     r.driver.calls.filter((c) => c.method === "prompt").length;
   const before = prompts();
+  // Still running on the tick: nobody is woken.
+  r.clock.now += 60_000;
+  await r.host.redCiWatch.tick();
+  await settle();
+  assertEquals(prompts(), before);
+
+  // It finishes green: the wait fires.
+  checks.eeee001 = [{
+    name: "lint",
+    status: "completed",
+    conclusion: "success",
+  }];
+  r.clock.now += 60_000;
   await r.host.redCiWatch.tick();
   await settle();
   assertEquals(prompts(), before + 1);
   const said = r.host.eventsAfter(id, 0).filter((e) => e.kind === "helm.prompt")
     .map((e) => e.text ?? "");
-  assertStringIncludes(said.at(-1)!, "main of acme/app is green on CI");
+  assertStringIncludes(
+    said.at(-1)!,
+    "CI on the newest commit of acme/app's main is green",
+  );
   assertEquals(row().wait, undefined);
+
+  // A red merge commit is not met either, and the park says it is red.
+  head = "eeee002";
+  checks.eeee002 = [{
+    name: "lint",
+    status: "completed",
+    conclusion: "failure",
+  }];
+  const red = await r.driver.tool(id, "wait_for_green", {});
+  assertEquals(red.isError, false, red.text);
+  assertStringIncludes(red.text, "Parked until");
+  assertStringIncludes(red.text, "acme/app's main is red");
+  r.clock.now += 60_000;
+  await r.host.redCiWatch.tick();
+  await settle();
+  assertEquals(prompts(), before + 1);
 
   // A bad name is refused, not registered.
   const bad = await r.driver.tool(id, "wait_for_green", { repo: "not a repo" });

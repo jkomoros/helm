@@ -457,7 +457,10 @@ export function conditionHow(
       return "the checks of main's newest commit, on the red CI watch's " +
         "tick (every 5 minutes); pending or red is not green";
     case "pr":
-      return "gh pr view, every 10 minutes";
+      return condition.state === "checks-done"
+        ? "gh pr view, every 10 minutes; a pull request with no checks at " +
+          "all wakes you only when it merges or closes"
+        : "gh pr view, every 10 minutes";
     case "landed":
       return "git fetch, then merge-base --is-ancestor, every 10 minutes " +
         "(a squash merge is not an ancestor: wait on its pr instead)";

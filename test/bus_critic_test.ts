@@ -731,3 +731,53 @@ Deno.test("archiving a session keeps the work still in hand below it in view, an
   assertEquals(toSession(after.driver, done), []);
   await after.host.stop();
 });
+
+Deno.test("archive it and all stops a working grandchild too, whatever the order", async () => {
+  const { host, driver, start, spawn, finish, execute } = await rig();
+  const parent = await start();
+  const child = await spawn(parent);
+  finish(child, "handed out");
+  const grandchild = await spawn(child);
+  driver.emit(grandchild, claudeEvents.init());
+  driver.emit(grandchild, claudeEvents.assistant("working"));
+  await settle();
+  driver.calls = [];
+  await execute({
+    kind: "archive",
+    sessionId: parent,
+    archived: true,
+    family: "all",
+  });
+  await settle();
+  const of = (id: string) => host.listSessions().find((s) => s.id === id)!;
+  assertEquals([of(child).archived, of(grandchild).archived], [true, true]);
+  // Not taken out of the family it was archived with.
+  assertEquals(of(grandchild).parentId, child);
+  assert(
+    driver.calls.some((c) => c.method === "cancel" && c.id === grandchild),
+  );
+  await host.stop();
+});
+
+Deno.test("after a restart, the topmost live session under an archived head is detached, its work with it", async () => {
+  const store = new Store(":memory:");
+  const before = await rig({ store });
+  const parent = await before.start();
+  const middle = await before.spawn(parent);
+  before.finish(middle, "handed out");
+  const worker = await before.spawn(middle);
+  before.driver.emit(worker, claudeEvents.init());
+  before.driver.emit(worker, claudeEvents.assistant("working"));
+  await settle();
+  await before.host.stop();
+  store.updateSession(parent, { archived: true }, { touch: false });
+
+  const after = await rig({ store, resume: true });
+  await settle();
+  const of = (id: string) =>
+    after.host.listSessions().find((s) => s.id === id)!;
+  assertEquals(of(middle).parentId, null);
+  assertEquals(of(worker).parentId, middle);
+  assert(toSession(after.driver, worker).length > 0);
+  await after.host.stop();
+});

@@ -12,6 +12,7 @@
  */
 
 import { RANK_MERGE } from "./rank-merge.ts";
+import { SEND_READY } from "./send-ready.ts";
 
 const SCRIPT = String.raw`
 (() => {
@@ -925,7 +926,7 @@ const SCRIPT = String.raw`
    * and every named input's, by name, each time one changes (helm.offer),
    * and helm's own Send, outside the page, takes its label. The offer is
    * not ready while nothing is filled in (unless allow-empty), while a name
-   * in require="why pick" is empty, or while its check(values) function
+   * in require="why pick" (or "why, pick") is empty, or while its check(values) function
    * gives a reason.
    *
    * In a panel left open (not a question), helm sends the user's edits to
@@ -938,9 +939,7 @@ const SCRIPT = String.raw`
   let sender = null;
   let offered;
   let scheduled = false;
-  const empty = (value) =>
-    value == null || value === "" ||
-    (Array.isArray(value) && value.length === 0);
+  ${SEND_READY}
   const report = () => {
     scheduled = false;
     if (!sender || !sender.isConnected) return;
@@ -955,13 +954,11 @@ const SCRIPT = String.raw`
       console.error(error);
     }
     if (!missing) {
-      const needed = (sender.getAttribute("require") || "").split(/\s+/)
-        .filter((name) => name && empty(values[name]));
-      if (needed.length > 0) missing = "Still needed: " + needed.join(", ");
-      else if (
-        !sender.hasAttribute("allow-empty") &&
-        Object.values(values).every(empty)
-      ) missing = "Nothing filled in yet";
+      missing = missingReason(
+        values,
+        sender.getAttribute("require"),
+        sender.hasAttribute("allow-empty"),
+      );
     }
     const label = sender.getAttribute("label") || "";
     const auto = autoSends();

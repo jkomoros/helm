@@ -626,7 +626,9 @@ authority.
   differs from the last. Its `label` is what helm's Send says.
 - The offer is **not ready** while every value is empty (so an untouched page
   cannot be sent; `allow-empty` lifts this), while a name listed in
-  `require="why pick"` is empty, or while the element's `check` gives a reason:
+  `require="why pick"` is empty (names apart by spaces, commas or both:
+  `"why pick"`, `"why,pick"`; its reason, "Still needed: why, pick", lists only
+  those still empty), or while the element's `check` gives a reason:
 
   ```js
   document.querySelector("helm-send").check = (values) =>

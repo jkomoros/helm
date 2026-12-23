@@ -435,31 +435,40 @@ Deno.test("a held message is not given once the user has widened the child past 
 
 // The ledger
 
-Deno.test("after a restart, work under an archived head is not picked up again", async () => {
+Deno.test("after a restart, work cut off under an archived head is resumed as the user's own", async () => {
   const store = new Store(":memory:");
   const before = await rig({ store, bus: { unattendedTurns: 2 } });
   const parent = await before.start();
   const child = await before.spawn(parent);
-  before.driver.emit(child, claudeEvents.init());
-  before.driver.emit(child, claudeEvents.assistant("working"));
-  await before.driver.tool(parent, "send_message", {
-    to: child,
-    text: "one more thing",
-  });
-  // The allowance (2) is spent, and the user archives the head.
-  const spent = await before.driver.tool(parent, "send_message", {
-    to: child,
-    text: "again",
-  });
-  assertEquals(spent.isError, true);
+  const archivedChild = await before.spawn(parent);
+  for (const id of [child, archivedChild]) {
+    before.driver.emit(id, claudeEvents.init());
+    before.driver.emit(id, claudeEvents.assistant("working"));
+  }
   await before.host.stop();
+  // Archived behind helm's back (as a helm from before the archive kept
+  // live work in view could leave it): the head, and one child itself.
   store.updateSession(parent, { archived: true }, { touch: false });
+  store.updateSession(archivedChild, { archived: true }, { touch: false });
 
   const after = await rig({ store, resume: true, bus: { unattendedTurns: 2 } });
   await settle();
-  assertEquals(toSession(after.driver, child), []);
+  // Dropped, it would wait unseen with nobody to wake it: it is the
+  // user's own now, and carried on.
+  assertEquals(
+    after.host.listSessions().find((s) => s.id === child)!.parentId,
+    null,
+  );
+  assert(toSession(after.driver, child).length > 0);
+  assert(
+    after.host.eventsAfter(child, 0).some((event) =>
+      (event.text ?? "").includes("now a session of your own")
+    ),
+  );
+  // The one the user archived itself is not.
+  assertEquals(toSession(after.driver, archivedChild), []);
   assertStringIncludes(
-    after.host.eventsAfter(child, 0).at(-1)!.text ?? "",
+    after.host.eventsAfter(archivedChild, 0).at(-1)!.text ?? "",
     "not continued",
   );
   await after.host.stop();
@@ -681,4 +690,44 @@ Deno.test("a held message is not given once the user has put its sender in plan 
   await settle();
   assertEquals(toSession(driver, child), []);
   await host.stop();
+});
+
+Deno.test("archiving a session keeps the work still in hand below it in view, and a restart resumes it", async () => {
+  const store = new Store(":memory:");
+  const before = await rig({ store });
+  const parent = await before.start();
+  // One child watches its pull request's CI with a background command;
+  // its sibling is done and at rest.
+  const watching = await before.spawn(parent);
+  before.driver.emit(watching, claudeEvents.init());
+  before.driver.emit(watching, claudeEvents.backgroundTasks("Watch the PR"));
+  before.finish(watching, "watching CI");
+  const done = await before.spawn(parent);
+  before.finish(done, "all done");
+  await settle();
+  assertEquals(status(before.host, watching), "listening");
+  before.driver.calls = [];
+  // Archived with no word on its sub-sessions (an agent's archive, or a
+  // page that did not ask).
+  await before.execute({ kind: "archive", sessionId: parent, archived: true });
+  await settle();
+  const of = (id: string) =>
+    before.host.listSessions().find((s) => s.id === id)!;
+  // The watcher is the user's own now, not stopped in the dark.
+  assertEquals(of(watching).parentId, null);
+  assertEquals(of(watching).archived, false);
+  assertEquals(
+    before.driver.calls.filter((c) => c.method === "cancel").map((c) => c.id),
+    [],
+  );
+  // The one at rest is put away with its parent, as before.
+  assertEquals(of(done).parentId, parent);
+  await before.host.stop();
+
+  const after = await rig({ store, resume: true });
+  await settle();
+  const told = toSession(after.driver, watching).join("\n");
+  assertStringIncludes(told, "Watch the PR");
+  assertEquals(toSession(after.driver, done), []);
+  await after.host.stop();
 });

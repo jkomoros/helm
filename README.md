@@ -572,9 +572,13 @@ Archiving any session that has live (unarchived) sessions below it asks first:
 user's own (as "Make it a session of your own" does) so they go on working in
 view; **Archive it and all N**, which archives each of them through the same
 archive, stopping any turn it runs; or Cancel. Undo brings back all that one
-archive put away. Without the choice (an agent's `archive_child`), the family is
-put away with it as before, and the sidebar still lists a live one under the
-nearest live session above it, or at the top "from" the archived one.
+archive put away. Without the choice (an agent's `archive_child`, the idle
+sweep, a page that did not ask), a sub-session that still has work in hand (a
+turn, a background command, a wait of its own) becomes the user's own, as
+**Archive just this one** makes it, with a line in its log saying why; the rest,
+at rest, are put away with it. Stopping it would not do: a background command
+that ends starts a new turn, which would run out of sight and report to a
+session nobody reads, and a restart would then drop it.
 
 Feedback, and any message to a session, can carry files, pasted, dropped or
 chosen (on a phone, from the camera or photo library too): up to 10, 20 MB in
@@ -1055,12 +1059,18 @@ records it as stopped in the session's log (`helm.tasks_stopped`), so the
 session does not stay busy for ever, and a turn that is resumed is told what
 stopped. A session that was only listening (its turn over, background work
 running) is resumed too: helm tells the agent which of its background commands
-and sub-agents stopped, and to start again those it still needs. A permission
-request a restart drops is recorded as abandoned, and the resumed agent is told
-which it was, so it can ask again. After two resumes in a row with no word from
-the agent, helm leaves the session for a human. A start on port 0 is a trial and
-resumes nothing: never start a second helm on a copy of the live database with
-any other port.
+and sub-agents stopped, and to start again those it still needs. A session the
+user archived is not resumed; one cut off under an archived session (as a helm
+from before the rule above could leave one) becomes the user's own and is
+resumed, since nothing else would ever wake it. The agent's instructions prefer
+park_until to a background watcher for a pull request or CI, since only a park
+outlasts a restart: `{"kind": "pr", "state": "checks-done"}` wakes it when every
+check on the pull request's head has finished. A permission request a restart
+drops is recorded as abandoned, and the resumed agent is told which it was, so
+it can ask again. After two resumes in a row with no word from the agent, helm
+leaves the session for a human. A start on port 0 is a trial and resumes
+nothing: never start a second helm on a copy of the live database with any other
+port.
 
 **A checkout with changes is noticed.** helm looks at its checkout before it
 tries a new commit, and every 15 seconds besides. Changes to tracked files,

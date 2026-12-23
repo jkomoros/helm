@@ -94,22 +94,22 @@ A condition whose kind needs a shell command (`command`) is given only through
 
 ### Condition kinds
 
-| Kind            | Arguments                                         | Checked by                                                               | When                      |
-| --------------- | ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------- |
-| `time`          | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                                             | within 15 s               |
-| `session`       | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving                                  | at once                   |
-| `user`          | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes                              | at once                   |
-| `ci-green`      | `repo?`, `branch?` (default: the default branch)  | the newest commit's check runs, on the red-CI watch's tick               | every 5 min               |
-| `pr`            | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                                                | every 10 min              |
-| `landed`        | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`                                  | every 10 min              |
-| `branch-landed` | `repo?`, `branch`                                 | `gh pr list --head --state merged`; the tip vs. main by `gh api compare` | every 10 min              |
-| `command`       | `cmd`                                             | runs in the session's directory; exit 0 = met                            | every 10 min              |
-| `deployed`      | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met                              | every 10 min              |
-| `release`       | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)                                  | every 10 min              |
-| `ref-changed`   | `ref` (one a configured reader reads)             | its `follow`, pushed; else its output vs. a park-time digest             | at once; else every 5 min |
-| `text`          | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                                         | every `every` hours       |
-| `helm`          | `action`, and its target (below)                  | the state the user's commands change                                     | at once                   |
-| `browser`       | `selector`, `present?` (default true), `url?`     | the tab of helm's browser the session holds (docs/browser.md)            | on each load; every 5 s   |
+| Kind            | Arguments                                                    | Checked by                                                                                                                     | When                      |
+| --------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------- |
+| `time`          | `at`: ISO time or `30m`, `2h`, `1d`                          | helm's clock                                                                                                                   | within 15 s               |
+| `session`       | `sessionId`, `on`: `turn-ends` \| `archived`                 | helm's own status changes and archiving                                                                                        | at once                   |
+| `user`          | `action`, `after?: true`                                     | the user: Needs you shows it; a reply wakes                                                                                    | at once                   |
+| `ci-green`      | `repo?`, `branch?` (default: the default branch)             | the newest commit's check runs, on the red-CI watch's tick                                                                     | every 5 min               |
+| `pr`            | `repo?`, `number`, `state`: merged\|closed\|any\|checks-done | `gh pr view --json state` (with `statusCheckRollup` for checks-done: every check on the head finished, or it merged or closed) | every 10 min              |
+| `landed`        | `repo?`, `ref`                                               | `git fetch`, `merge-base --is-ancestor`                                                                                        | every 10 min              |
+| `branch-landed` | `repo?`, `branch`                                            | `gh pr list --head --state merged`; the tip vs. main by `gh api compare`                                                       | every 10 min              |
+| `command`       | `cmd`                                                        | runs in the session's directory; exit 0 = met                                                                                  | every 10 min              |
+| `deployed`      | `target`, `commit` (7–40 hex digits)                         | the target's configured check; exit 0 = met                                                                                    | every 10 min              |
+| `release`       | `repo?`, `tag?`, `asset?`, `after?`, or `target`             | `gh release list` (+ `view` for assets)                                                                                        | every 10 min              |
+| `ref-changed`   | `ref` (one a configured reader reads)                        | its `follow`, pushed; else its output vs. a park-time digest                                                                   | at once; else every 5 min |
+| `text`          | `criteria`, `refs?`, `every?` (1–24 h, default 6)            | a judge model reads the evidence                                                                                               | every `every` hours       |
+| `helm`          | `action`, and its target (below)                             | the state the user's commands change                                                                                           | at once                   |
+| `browser`       | `selector`, `present?` (default true), `url?`                | the tab of helm's browser the session holds (docs/browser.md)                                                                  | on each load; every 5 s   |
 
 A `user` condition is the user's to do now: Needs you lists the session at once.
 For a step they cannot do until something else happens ("once the app's release

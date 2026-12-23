@@ -387,7 +387,11 @@ Deno.test("a wake that cannot be given is said, under Needs you", async () => {
 });
 
 /** gh and git as a repository acme/app with PR #7 in `state` would answer. */
-function github(prState: { value: string }, landed: { value: boolean }) {
+function github(
+  prState: { value: string },
+  landed: { value: boolean },
+  rollup: { value: unknown[] } = { value: [] },
+) {
   const calls: string[] = [];
   const run: Runner = (program, args) => {
     calls.push(`${program} ${args.join(" ")}`);
@@ -404,7 +408,13 @@ function github(prState: { value: string }, landed: { value: boolean }) {
       return Promise.resolve({ ok: landed.value, stdout: "", stderr: "" });
     }
     if (program === "gh" && args[0] === "pr") {
-      return ok(JSON.stringify({ state: prState.value, title: "Fix it" }));
+      return ok(
+        JSON.stringify({
+          state: prState.value,
+          title: "Fix it",
+          statusCheckRollup: rollup.value,
+        }),
+      );
     }
     return Promise.resolve({ ok: false, stdout: "", stderr: "no" });
   };
@@ -444,6 +454,53 @@ Deno.test("pr and landed are looked at once per watch tick, deduplicated, and wa
   for (const id of [first, second]) {
     assertStringIncludes(given(r, id)[0].text, 'acme/app#7 "Fix it" is merged');
   }
+  await r.host.stop();
+});
+
+Deno.test("pr checks-done wakes when every check on the head has finished, green or red", async () => {
+  const rollup = {
+    value: [] as unknown[],
+  };
+  const gh = github({ value: "OPEN" }, { value: false }, rollup);
+  const r = await rig({ run: gh.run });
+  const id = await r.start();
+  // No checks yet (just pushed): not done, so it parks.
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "pr", number: 7, state: "checks-done" }],
+    summary: "#7 checks",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "checks of acme/app#7 have finished");
+  r.finish(id, "Parked.");
+  await settle();
+  rollup.value = [
+    { name: "test", status: "IN_PROGRESS", conclusion: "" },
+    { context: "lint", state: "SUCCESS" },
+  ];
+  r.clock.now += 11 * 60_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 0);
+  rollup.value = [
+    { name: "test", status: "COMPLETED", conclusion: "FAILURE" },
+    { context: "lint", state: "SUCCESS" },
+  ];
+  r.clock.now += 11 * 60_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertStringIncludes(given(r, id)[0].text, "checks finished, 1 failed: test");
+  await r.host.stop();
+});
+
+Deno.test("a pr state helm does not know is refused, naming checks-done", async () => {
+  const r = await rig({ run: github({ value: "OPEN" }, { value: false }).run });
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "pr", number: 7, state: "green" }],
+    summary: "#7",
+  });
+  assertEquals(call.isError, true);
+  assertStringIncludes(call.text, "checks-done");
   await r.host.stop();
 });
 

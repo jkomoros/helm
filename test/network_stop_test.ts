@@ -420,3 +420,18 @@ Deno.test("a pause held offline still ends at its deadline", async () => {
   assertEquals(given(r, id).length, 0);
   await r.host.stop();
 });
+
+Deno.test("the error the network cut a turn off on is not its answer: the resumed turn's is", async () => {
+  const r = await rig();
+  const id = await r.start("what broke?");
+  cutOff(r, id);
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answers ?? [], []);
+  await tickAt(r, NOW + NETWORK_BACKOFF_MS[0]);
+  r.finish(id, "The cache was stale.");
+  await settle();
+  const answers = r.host.sessionOverview(id)!.answers!;
+  assertEquals(answers.length, 1);
+  assertEquals(answers[0].asked, "what broke?");
+  await r.host.stop();
+});

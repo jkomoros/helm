@@ -11,6 +11,7 @@
  * has the design.
  */
 
+import { isNetworkError, networkErrorText } from "./network-stop.ts";
 import { basename } from "node:path";
 import { ANSWER_ACK_KIND, type AnswerAck } from "./answer-ack.ts";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
@@ -444,7 +445,12 @@ export class OverviewFold {
       // still held the answer, flagged, in Needs you.
       const empty = event.kind === "result" && isRecord(event.native) &&
         event.native.num_turns === 0;
-      if (!empty && this.asked.some((each) => each.end === 0)) {
+      // Nor does a turn a lost network connection cut off: helm resumes it,
+      // and the resumed turn answers (docs/network-stop.md).
+      const cut = isNetworkError(
+        networkErrorText(event.kind, event.native) ?? "",
+      );
+      if (!empty && !cut && this.asked.some((each) => each.end === 0)) {
         const ok = event.kind === "result";
         if (ok) {
           this.answered.push({

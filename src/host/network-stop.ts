@@ -65,9 +65,9 @@ const NOT_NETWORK = new RegExp(
   [
     String.raw`\b40[13]\b`,
     "unauthori[sz]ed",
-    "authenticat",
+    "authentication_error",
     "invalid api key",
-    "oauth",
+    String.raw`token (?:has )?expired`,
     "forbidden",
     String.raw`context (?:window|limit)`,
   ].join("|"),
@@ -128,15 +128,26 @@ export function networkResumeAt(attempt: number, now: number): number {
 export const NETWORK_RESUME_LEAD = "Your last turn was cut off by a lost " +
   "network connection";
 
-/** The prompt that resumes a session the network cut off. */
-export function networkResumePrompt(provider: string, byUser: boolean): string {
-  return byUser
+/**
+ * The prompt that resumes a session the network cut off; `dropped` names
+ * a park of the agent's that the pause replaced.
+ */
+export function networkResumePrompt(
+  provider: string,
+  byUser: boolean,
+  dropped?: string,
+): string {
+  const park = dropped === undefined
+    ? ""
+    : ` Your park_until wait (for: ${dropped}) was dropped when the ` +
+      "network cut you off: call park_until again if you still wait on it.";
+  return (byUser
     ? `Resumed by the user: ${NETWORK_RESUME_LEAD[0].toLowerCase()}${
       NETWORK_RESUME_LEAD.slice(1)
     } to ${providerLabel(provider)}, which may not be back yet. Carry on ` +
       "where you stopped."
     : `${NETWORK_RESUME_LEAD} to ${providerLabel(provider)}; it looks back ` +
-      "now. Carry on where you stopped.";
+      "now. Carry on where you stopped.") + park;
 }
 
 /**

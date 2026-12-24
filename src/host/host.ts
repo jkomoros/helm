@@ -467,6 +467,11 @@ import { routeCandidates } from "../shared/session-match.ts";
  * stops to settle, unless the reset is nearer than that.
  */
 const RANK_SETTLE_MS = 2 * 60_000;
+/**
+ * How old a network stop the startup sweep still pauses: older, the user
+ * has seen it sit and left it (docs/network-stop.md).
+ */
+const STARTUP_NETWORK_AGE_MS = 6 * 60 * 60_000;
 
 /**
  * How lately the user's words must have named a model for a costlier child
@@ -2668,7 +2673,11 @@ export class AgentHost implements HostApi {
         (session.status === "idle" || session.status === "error") &&
         !this.#waits.openOf(session.id)
       ) {
-        this.#networkStopCheck(session.id);
+        // Only a recent one: an old blip the user left is theirs.
+        if (
+          this.#networkStopCheck(session.id, STARTUP_NETWORK_AGE_MS) &&
+          session.status === "error"
+        ) this.#setStatus(session.id, "idle");
         this.#limitStopCheck(session.id);
         this.#outdatedCheck(session.id);
       }
@@ -12706,9 +12715,10 @@ export class AgentHost implements HostApi {
       this.#linkTurnRelays(session.id);
       // Paused first, so its parent is not told of the cut-off turn.
       const now = this.#store.session(session.id);
-      if (now?.status === "idle" || now?.status === "error") {
-        this.#networkStopCheck(session.id);
-      }
+      if (
+        (now?.status === "idle" || now?.status === "error") &&
+        this.#networkStopCheck(session.id) && now.status === "error"
+      ) this.#setStatus(session.id, "idle");
       this.#bus?.turnEnded(session.id);
       this.#redCi.turnEnded(
         session.id,
@@ -13220,6 +13230,12 @@ export class AgentHost implements HostApi {
       status = "idle";
       detail = null;
     }
+    // Any other turn starting (a message from its parent, a peer's) ends a
+    // network pause: the session is at work again, and a resume after it
+    // would only repeat itself.
+    if (status === "working" && this.#waits.openOf(sessionId)?.network) {
+      this.#waits.end(sessionId, "cleared");
+    }
     this.#scheduleRelease(sessionId, status);
     if (session.status === status && session.statusDetail === detail) return;
     // A turn that ends on a new question is something new for the user:
@@ -13719,9 +13735,10 @@ export class AgentHost implements HostApi {
    * is paused, to be resumed with backoff once the machine has a network
    * again (docs/network-stop.md). Past `MAX_NETWORK_RESUMES` stops in a row
    * it is left as it ended, for the user. Each turn is looked at once.
-   * Returns whether it paused it.
+   * Returns whether it paused it; the caller sets an errored one idle.
+   * With `maxAge`, an end older than that is let be.
    */
-  #networkStopCheck(sessionId: string): boolean {
+  #networkStopCheck(sessionId: string, maxAge?: number): boolean {
     const session = this.#store.session(sessionId);
     if (!session || session.archived || session.role === "claims") {
       return false;
@@ -13742,6 +13759,9 @@ export class AgentHost implements HostApi {
     this.#networkChecked.set(sessionId, ends.at(-1)!.seq);
     // The turn's last end decides: a retry that then got through is no stop.
     const end = ends.at(-1)!;
+    if (
+      maxAge !== undefined && this.#now() - Date.parse(end.ts) > maxAge
+    ) return false;
     const failed = networkErrorText(end.kind, end.native) !== null ||
       !turnSucceeded(end.native);
     // Or the turn's last words are the CLI's notice of it.
@@ -13766,11 +13786,10 @@ export class AgentHost implements HostApi {
       text: text.replace(/\s+/g, " ").trim().slice(0, 300),
       attempt,
       resumesAt: new Date(networkResumeAt(attempt, now)).toISOString(),
+      ...(resumed && previous.dropped !== undefined
+        ? { dropped: previous.dropped }
+        : {}),
     });
-    // Paused, not failed (a call from #setStatus says so itself).
-    if (this.#store.session(sessionId)?.status === "error") {
-      this.#setStatus(sessionId, "idle");
-    }
     return true;
   }
 

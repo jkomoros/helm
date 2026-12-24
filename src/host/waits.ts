@@ -944,13 +944,22 @@ export class WaitWatch {
    */
   pauseForNetwork(session: StoredSession, network: WaitNetwork): void {
     const now = this.#port.now();
+    // A park of the agent's own it replaces is named in the resume prompt,
+    // so the agent parks again rather than think it still waits.
+    const before = this.#open.get(session.id)?.wait;
+    const dropped = network.dropped ?? before?.network?.dropped ??
+      (before && !before.limit && !before.outdated && !before.network
+        ? before.summary
+        : undefined);
+    if (dropped !== undefined) network = { ...network, dropped };
     if (this.#open.has(session.id)) this.end(session.id, "replaced");
     const wait: WaitEvent = {
       id: this.#port.newId(),
       conditions: [{ kind: "time", at: network.resumesAt }],
       summary: "Cut off by the network",
-      // A day past the resume, as for a limit. It is not reached while the
-      // pause is held offline: that waits for the network however long.
+      // A day past the resume, as for a limit; also while it is held
+      // offline, so a probe that reads offline wrongly cannot hold it for
+      // ever.
       deadline: new Date(
         Math.max(Date.parse(network.resumesAt), now) + 86_400_000,
       ).toISOString(),
@@ -1849,7 +1858,11 @@ export class WaitWatch {
         if (wait.network) {
           await this.#port.wake(
             sessionId,
-            networkResumePrompt(wait.network.provider, true),
+            networkResumePrompt(
+              wait.network.provider,
+              true,
+              wait.network.dropped,
+            ),
           );
           return;
         }
@@ -1893,7 +1906,13 @@ export class WaitWatch {
     for (const id of this.#gateNetwork(due)) held.add(id);
     for (const [sessionId, { wait }] of [...this.#open]) {
       const index = due(wait);
-      if (index >= 0 && held.has(sessionId)) continue;
+      if (index >= 0 && held.has(sessionId)) {
+        if (
+          wait.network && Date.parse(wait.deadline) <= now &&
+          !this.#port.quiet?.()
+        ) this.end(sessionId, "deadline");
+        continue;
+      }
       if (index >= 0) {
         const { at } = wait.conditions[index] as { at: string };
         this.#fire(sessionId, index, `it is ${shortTime(at)}`);
@@ -3100,7 +3119,11 @@ export class WaitWatch {
     const text = wait.limit
       ? resumePrompt(wait.limit.provider, false)
       : wait.network
-      ? networkResumePrompt(wait.network.provider, false)
+      ? networkResumePrompt(
+        wait.network.provider,
+        false,
+        wait.network.dropped,
+      )
       : wait.outdated
       ? outdatedResumePrompt(
         wait.outdated.provider,

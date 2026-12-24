@@ -52,6 +52,7 @@ Deno.test("each provider's connection errors are network stops", () => {
       "fetch failed",
       "request to https://api.example.com failed, reason: getaddrinfo EAI_AGAIN api.example.com",
       "connect ECONNREFUSED 10.0.0.1:443",
+      "OAuth token refresh failed: getaddrinfo ENOTFOUND auth.example.com",
       "read ECONNRESET",
     ]
   ) assert(isNetworkError(text), text);
@@ -309,7 +310,8 @@ Deno.test("a parent waiting on a child the network cut off keeps waiting", async
 });
 
 Deno.test("a stop in the log when helm starts is paused then", async () => {
-  const store = new Store(":memory:", () => new Date(NOW));
+  let storeNow = NOW;
+  const store = new Store(":memory:", () => new Date(storeNow));
   const first = await rig({ store });
   const id = await first.start();
   first.finish(id, "done");
@@ -335,4 +337,86 @@ Deno.test("a stop in the log when helm starts is paused then", async () => {
   const second = await rig({ store });
   assertEquals(record(second, id).wait?.network?.attempt, 1);
   await second.host.stop();
+  // One older than a few hours is the user's to see, not resumed.
+  const third = await rig({ store });
+  const old = await third.start("old");
+  third.finish(old, "done");
+  await settle();
+  await third.host.stop();
+  storeNow = NOW - 7 * 3_600_000;
+  store.appendEvent(old, {
+    source: "provider",
+    kind: "result",
+    role: "system",
+    text: "API Error: Connection error.",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: {
+      type: "result",
+      subtype: "success",
+      is_error: true,
+      result: "API Error: Connection error.",
+    },
+  });
+  storeNow = NOW;
+  const fourth = await rig({ store });
+  assertEquals(record(fourth, old).wait, undefined);
+  await fourth.host.stop();
+});
+
+Deno.test("another turn starting ends the pause, and its end is reported", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  r.finish(parent, "spawned it");
+  await settle();
+  cutOff(r, child);
+  await settle();
+  assert(record(r, child).wait?.network);
+  r.driver.calls = [];
+  await r.driver.tool(parent, "send_message", { to: child, text: "go on" });
+  await settle();
+  assertEquals(record(r, child).wait, undefined);
+  r.finish(child, "CHILD-DONE");
+  await settle();
+  assert(
+    r.driver.calls.some((call) =>
+      call.method === "prompt" && call.id === parent &&
+      JSON.stringify(call).includes("CHILD-DONE")
+    ),
+  );
+  // No resume follows.
+  await tickAt(r, NOW + 60 * MINUTE);
+  assertEquals(
+    given(r, child).filter((g) => g.text.includes("network")).length,
+    0,
+  );
+  await r.host.stop();
+});
+
+Deno.test("a park the pause replaced is named in the resume prompt", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const parked = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "3h" }],
+    summary: "PR #12 merged",
+  });
+  assertEquals(parked.isError, false, parked.text);
+  cutOff(r, id);
+  await settle();
+  await tickAt(r, NOW + NETWORK_BACKOFF_MS[0]);
+  assertStringIncludes(given(r, id)[0].text, "PR #12 merged");
+  await r.host.stop();
+});
+
+Deno.test("a pause held offline still ends at its deadline", async () => {
+  const r = await rig({ online: () => false });
+  const id = await r.start();
+  cutOff(r, id);
+  await settle();
+  await tickAt(r, NOW + 2 * 86_400_000);
+  assertEquals(record(r, id).wait, undefined);
+  assertEquals(given(r, id).length, 0);
+  await r.host.stop();
 });

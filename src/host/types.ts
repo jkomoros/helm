@@ -779,6 +779,8 @@ export interface WaitNetwork {
   attempt: number;
   /** ISO: when helm resumes it, if the machine has a network by then. */
   resumesAt: string;
+  /** The summary of the agent's own park this pause replaced, if any. */
+  dropped?: string;
 }
 
 /** A pause for a CLI too old, on its wait. */

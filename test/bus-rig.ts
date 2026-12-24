@@ -43,6 +43,8 @@ globalThis.addEventListener("unload", () => {
 
 export interface Options {
   store?: Store;
+  /** Whether the machine has a network. Left out, unknown. */
+  online?: () => boolean | null;
   /** This helm's name, mark and colour from the config. */
   instance?: InstanceIdentity;
   bus?: Partial<BusConfig>;
@@ -143,6 +145,7 @@ export async function rig(options: Options = {}) {
     linkedWorktrees: options.linkedWorktrees ?? (() => []),
     worktreeChanges: options.worktreeChanges ?? (() => null),
     now: () => clock.now,
+    online: options.online ?? (() => null),
     ...(options.run
       ? {
         run: options.run,

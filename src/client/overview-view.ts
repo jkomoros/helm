@@ -2201,6 +2201,9 @@ function waitSection(
   const awaits = context.session.asks ? context.session.awaits : undefined;
   const draft = awaits?.kind === "action" && awaits.send ? awaits.send : null;
   if (wait.limit) return limitSection(context, wait.limit, wait.owed, busy);
+  if (wait.network) {
+    return networkSection(context, wait.network, wait.owed, busy);
+  }
   return html`
     <section class="ov-wait">
       <h2>Waiting for</h2>
@@ -2302,6 +2305,54 @@ function limitSection(
         <div class="wait-actions">
           <button ?disabled="${busy}"
             title="Resume it now, though the limit may not have lifted"
+            @click="${() => context.waitCommand("wake")}">Resume now</button>
+          <button ?disabled="${busy}"
+            title="Leave it stopped: helm will not resume it"
+            @click="${() => context.waitCommand("stop")}">Don't resume</button>
+        </div>
+      `}
+    </section>
+  `;
+}
+
+/**
+ * A session helm paused because a lost network connection cut a turn off
+ * (docs/network-stop.md): when it resumes, and Resume now or Don't resume.
+ */
+function networkSection(
+  context: OverviewContext,
+  network: { resumesAt: string; attempt: number; offline: boolean },
+  owed: string | undefined,
+  busy: boolean,
+): TemplateResult {
+  const at = new Date(network.resumesAt).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return html`
+    <section class="ov-wait ov-limit">
+      <h2>Cut off by the network</h2>
+      <p class="wait-summary">Its turn ended on a lost network connection.
+        ${owed
+          ? html`The connection looks back; it resumes when ${
+            owed.replace(/^it wakes /, "")
+          }.`
+          : network.offline
+          ? html`This machine has no network now: helm resumes it, with a
+            prompt to carry on, when it is back.`
+          : html`helm resumes it at ~${at}, with a prompt to carry
+            on${
+            network.attempt > 1
+              ? html`
+                (try ${network.attempt}, as the last did not get
+                              through)
+              `
+              : nothing
+          }.`} A message from you resumes it at once.</p>
+      ${owed ? nothing : html`
+        <div class="wait-actions">
+          <button ?disabled="${busy}"
+            title="Resume it now, though the network may not be back"
             @click="${() => context.waitCommand("wake")}">Resume now</button>
           <button ?disabled="${busy}"
             title="Leave it stopped: helm will not resume it"

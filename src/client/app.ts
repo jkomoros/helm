@@ -5365,10 +5365,11 @@ export class HelmApp extends LitElement {
                       : session.wait && !session.wait.user
                       ? html`
                         <span
-                          class="parked-mark ${session.wait.limit
+                          class="parked-mark ${session.wait.limit ||
+                              session.wait.network
                             ? "limit"
                             : ""}"
-                          title="${session.wait.limit
+                          title="${session.wait.limit || session.wait.network
                             ? waitLine(session.wait)
                             : `Waiting: ${plainInline(session.wait.summary)}`}"
                         >${icon("pause")}</span>

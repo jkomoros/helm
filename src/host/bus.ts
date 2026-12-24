@@ -313,6 +313,12 @@ export interface BusPort {
    * reaches it, as a message leaves its wait standing; null when it is not.
    */
   standingNote?(sessionId: string): string | null;
+  /**
+   * Whether helm paused the session because a lost network connection cut
+   * its turn off (docs/network-stop.md): that turn is not reported, nor
+   * does it end a parent's wait on it. The resumed turn is.
+   */
+  cutOffByNetwork?(sessionId: string): boolean;
   /** Starts a child session; resolves to its id. */
   spawn(request: SpawnRequest): Promise<string>;
   /** Interrupts a session's turn on another session's behalf. */
@@ -3538,7 +3544,8 @@ export class Bus {
     );
     // One limit for the whole call, however many things it waits on.
     const deadline = performance.now() + seconds * 1000;
-    if (live(child.status)) {
+    // Paused because the network cut its turn off, it is still at work.
+    if (live(child.status) || this.#port.cutOffByNetwork?.(child.id)) {
       const outcome = await new Promise<
         "settled" | "timeout" | "cancelled" | "detached"
       >(
@@ -3567,6 +3574,12 @@ export class Bus {
         throw new BusError("the wait ended because your own turn ended.");
       }
       if (outcome === "detached") return detachedNotice(child);
+      if (outcome === "timeout" && this.#port.cutOffByNetwork?.(child.id)) {
+        return `${label(child)} was cut off by a lost network connection, ` +
+          `and helm resumes it when the connection is back. Call ` +
+          `wait_for_session again, or end your turn: its final message is ` +
+          `delivered to you when it finishes.`;
+      }
       if (outcome === "timeout") {
         return `${label(child)} is still ${child.status}` +
           (child.status === "waiting"
@@ -6559,6 +6572,8 @@ export class Bus {
     const fresh = this.#port.store.session(child.id);
     const turn = fresh && this.#turnEnd(fresh);
     if (!fresh || !turn) return null;
+    // Left unsettled: the resumed turn's end reports the whole of it.
+    if (this.#port.cutOffByNetwork?.(child.id)) return null;
     const { owed, ...entry } = turn;
     const parent = this.#port.store.session(fresh.parentId!);
     const settle = (report: string | null): [string, NewEvent] => [
@@ -6680,7 +6695,7 @@ export class Bus {
     // What was held while the user drove its turn can be given now.
     // Not after an error: a delivery that fails would be tried without end.
     if (status !== "error") this.#flushLater(session.id);
-    if (!session.parentId) return;
+    if (!session.parentId || this.#port.cutOffByNetwork?.(session.id)) return;
     const waiting = [...this.#waiters].filter((waiter) =>
       waiter.childId === session.id
     );
@@ -6714,6 +6729,7 @@ export class Bus {
     this.#settleMarks(sessionId);
     const session = this.#port.store.session(sessionId);
     if (!session?.parentId || !this.#turnEnd(session)) return;
+    if (this.#port.cutOffByNetwork?.(sessionId)) return;
     const waiting = [...this.#waiters].filter((waiter) =>
       waiter.childId === sessionId
     );

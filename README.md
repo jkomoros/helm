@@ -484,6 +484,13 @@ the code falls short of it.
   changes, every process of that provider is let go once its turn is over, and
   the paused sessions resume on their own. `docs/cli-update.md` has the design.
 
+- `network-stop.ts`: a lost network connection. A turn that ends on a
+  connectivity error ("Can't reach the API server (ENOTFOUND)", "stream
+  disconnected", "fetch failed") pauses its session, and helm resumes it with a
+  carry-on prompt after 1, 2, 5, then 10 minutes and longer, held while the
+  machine has no network at all, up to 10 stops in a row. A parent is told of
+  the resumed turn, not of the error. `docs/network-stop.md` has the design.
+
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with
   their busiest stretch of work ("✦ Gemini ~90% spare until 6:42p"). Dreams

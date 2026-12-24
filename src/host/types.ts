@@ -761,6 +761,24 @@ export interface WaitEvent {
    * disk changing (`cli-updated`), and the wake is the carry-on prompt.
    */
   outdated?: WaitOutdated;
+  /**
+   * Set when helm paused the session because a lost network connection cut
+   * a turn off (docs/network-stop.md): its one condition is the time it
+   * resumes, held while the machine has no network, and the wake is the
+   * carry-on prompt.
+   */
+  network?: WaitNetwork;
+}
+
+/** A pause for a lost network connection, on its wait. */
+export interface WaitNetwork {
+  provider: string;
+  /** The error the turn ended on, in a line. */
+  text: string;
+  /** Which stop in a row this is, from 1. */
+  attempt: number;
+  /** ISO: when helm resumes it, if the machine has a network by then. */
+  resumesAt: string;
 }
 
 /** A pause for a CLI too old, on its wait. */
@@ -898,6 +916,12 @@ export interface WaitView {
      */
     rank?: { reason: string | null; byHand: boolean };
   };
+  /**
+   * Paused by a lost network connection: when it resumes, ISO, which stop
+   * in a row, and whether it is held now because the machine has no
+   * network.
+   */
+  network?: { resumesAt: string; attempt: number; offline: boolean };
 }
 
 /** The commands on a session's wait: from its card, and its deadline. */

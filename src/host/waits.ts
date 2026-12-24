@@ -29,6 +29,7 @@ import {
   WAITING_ON_USER_KIND,
   type WaitingOnUserEvent,
   type WaitLimit,
+  type WaitNetwork,
   type WaitOutdated,
   type WaitView,
   WAKE_REASON,
@@ -39,6 +40,7 @@ import { oneLine } from "../lines.ts";
 import { standingApproval } from "./attention.ts";
 import { providerLabel, resumePrompt } from "./limit-stop.ts";
 import { outdatedResumePrompt } from "./cli-update.ts";
+import { networkResumePrompt } from "./network-stop.ts";
 import { PROVIDERS } from "./providers.ts";
 import { existsSync } from "node:fs";
 import type { Runner, RunResult } from "./pulls.ts";
@@ -240,6 +242,12 @@ export interface WaitPort {
   ): { reason: string | null; byHand: boolean } | null;
   /** Each tick, before the due pauses are gated: the queues' own upkeep. */
   limitTick?(): void;
+  /**
+   * Whether the machine has a network at all (docs/network-stop.md): a due
+   * network pause is held while it has none. Null or left out: unknown, so
+   * nothing is held.
+   */
+  online?(): boolean | null;
   /**
    * Whether quiet mode's demo is on (docs/quiet.md): no command or gh is
    * run for a wait, and no wait ends at its deadline, until it is off.
@@ -539,6 +547,8 @@ export class WaitWatch {
   readonly #reaped = new Set<string>();
   /** Due usage-limit pauses held in their account's queue, as last gated. */
   #queued = new Map<string, { position: number; held: string | null }>();
+  /** Due network pauses held because the machine has no network. */
+  #offline = new Set<string>();
   /** The newest look at each watched condition, by wait id and index. */
   readonly #looks = new Map<string, Look>();
   /** Each condition's error as last written to the log. */
@@ -647,7 +657,7 @@ export class WaitWatch {
    */
   standingNote(sessionId: string): string | null {
     const wait = this.openOf(sessionId);
-    if (!wait || wait.limit || wait.outdated) return null;
+    if (!wait || wait.limit || wait.outdated || wait.network) return null;
     const { store } = this.#port;
     const titleOf = (id: string) => store.session(id)?.title ?? id;
     return [
@@ -833,6 +843,15 @@ export class WaitWatch {
           },
         }
         : {}),
+      ...(wait.network
+        ? {
+          network: {
+            resumesAt: wait.network.resumesAt,
+            attempt: wait.network.attempt,
+            offline: this.#offline.has(session.id),
+          },
+        }
+        : {}),
       ...(this.#problemOf(session.id, owed ? null : open as Open)
         ? { problem: this.#problemOf(session.id, open as Open)! }
         : {}),
@@ -914,6 +933,51 @@ export class WaitWatch {
     );
     this.#open.set(session.id, { seq: record.seq, wait });
     this.#port.changed(session.id);
+  }
+
+  /**
+   * helm's own pause of a session a lost network connection cut off
+   * (docs/network-stop.md): a wait whose one condition is the time it
+   * resumes, replacing any wait of the agent's. It waits on helm, not on
+   * the user. Its wake is the carry-on prompt; a message from the user ends
+   * it as any wait.
+   */
+  pauseForNetwork(session: StoredSession, network: WaitNetwork): void {
+    const now = this.#port.now();
+    if (this.#open.has(session.id)) this.end(session.id, "replaced");
+    const wait: WaitEvent = {
+      id: this.#port.newId(),
+      conditions: [{ kind: "time", at: network.resumesAt }],
+      summary: "Cut off by the network",
+      // A day past the resume, as for a limit. It is not reached while the
+      // pause is held offline: that waits for the network however long.
+      deadline: new Date(
+        Math.max(Date.parse(network.resumesAt), now) + 86_400_000,
+      ).toISOString(),
+      parkedAt: new Date(now).toISOString(),
+      cwd: session.cwd,
+      network,
+    };
+    const record = this.#port.append(
+      session.id,
+      helmEvent(
+        WAIT_KIND,
+        `Cut off by the network: helm resumes it when the connection is ` +
+          `back, from ${shortTime(network.resumesAt)}. ${network.text}`,
+        wait,
+      ),
+    );
+    this.#open.set(session.id, { seq: record.seq, wait });
+    this.#port.changed(session.id);
+  }
+
+  /**
+   * The newest pause for the network, open or ended: null when the newest
+   * wait is not one.
+   */
+  lastNetwork(sessionId: string): WaitNetwork | null {
+    return (this.#open.get(sessionId)?.wait ??
+      this.#ended.get(sessionId)?.wait)?.network ?? null;
   }
 
   /**
@@ -1782,6 +1846,13 @@ export class WaitWatch {
           );
           return;
         }
+        if (wait.network) {
+          await this.#port.wake(
+            sessionId,
+            networkResumePrompt(wait.network.provider, true),
+          );
+          return;
+        }
         await this.#port.wake(
           sessionId,
           `Woken by the user, before anything you waited on happened${
@@ -1819,6 +1890,7 @@ export class WaitWatch {
     // Usage-limit pauses that fell due resume a few at a time.
     this.#port.limitTick?.();
     const held = this.#gateLimits(due);
+    for (const id of this.#gateNetwork(due)) held.add(id);
     for (const [sessionId, { wait }] of [...this.#open]) {
       const index = due(wait);
       if (index >= 0 && held.has(sessionId)) continue;
@@ -1891,6 +1963,23 @@ export class WaitWatch {
         admitted.has(sessionId) ? [] : [sessionId]
       ),
     );
+  }
+
+  /**
+   * The due network pauses held because the machine has no network; their
+   * rows say so. Returns those held.
+   */
+  #gateNetwork(due: (wait: WaitEvent) => number): Set<string> {
+    const pending = [...this.#open].flatMap(([sessionId, { wait }]) =>
+      wait.network && due(wait) >= 0 ? [sessionId] : []
+    );
+    const offline = pending.length > 0 && this.#port.online?.() === false;
+    const held = new Set(offline ? pending : []);
+    for (const id of new Set([...this.#offline, ...held])) {
+      if (this.#offline.has(id) !== held.has(id)) this.#port.changed(id);
+    }
+    this.#offline = held;
+    return new Set(held);
   }
 
   /** Every open usage-limit pause. */
@@ -3010,6 +3099,8 @@ export class WaitWatch {
       : "a condition";
     const text = wait.limit
       ? resumePrompt(wait.limit.provider, false)
+      : wait.network
+      ? networkResumePrompt(wait.network.provider, false)
       : wait.outdated
       ? outdatedResumePrompt(
         wait.outdated.provider,

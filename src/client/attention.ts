@@ -120,6 +120,7 @@ export function waitLine(
       resumesAt: string;
       queued?: { position: number; held: string | null };
     };
+    network?: { resumesAt: string; offline: boolean };
   },
   now = Date.now(),
   /** How many under it are working. */
@@ -137,6 +138,14 @@ export function waitLine(
       : `Paused by usage limit · resumes ~${
         clockShort(wait.limit.resumesAt, now)
       }`;
+  }
+  if (wait.network) {
+    if (wait.owed) return "Cut off by the network · resuming";
+    return wait.network.offline
+      ? "Cut off by the network · resuming when it's back"
+      : `Cut off by the network · resumes ~${
+        clockShort(wait.network.resumesAt, now)
+      } if it's back`;
   }
   const summary = plainInline(wait.summary);
   if (wait.owed) return `waiting: ${summary} · woke, held`;

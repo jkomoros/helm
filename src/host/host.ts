@@ -281,6 +281,15 @@ import {
 } from "./limit-stop.ts";
 import { turnSucceeded } from "./dialect.ts";
 import {
+  hasNetwork,
+  isNetworkError,
+  MAX_NETWORK_RESUMES,
+  NETWORK_RESUME_LEAD,
+  networkErrorText,
+  networkNoticeText,
+  networkResumeAt,
+} from "./network-stop.ts";
+import {
   type CliBinary,
   type CliPort,
   compareVersions,
@@ -786,6 +795,11 @@ export interface HostOptions {
   worktreeChanges?: typeof worktreeChanges;
   /** The clock the bus's rate limits run on. */
   now?: () => number;
+  /**
+   * Whether the machine has a network at all, for resuming sessions the
+   * network cut off. Left out, from its interfaces.
+   */
+  online?: () => boolean | null;
   /** Runs the host's periodic jobs. Left out, real intervals. */
   timers?: Timers;
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
@@ -1552,6 +1566,10 @@ export class AgentHost implements HostApi {
   readonly #limitChecked = new Map<string, number>();
   /** The newest turn end each session's CLI check has looked at. */
   readonly #outdatedChecked = new Map<string, number>();
+  /** The newest turn end each session's network check has looked at. */
+  readonly #networkChecked = new Map<string, number>();
+  /** Whether the machine has a network at all (docs/network-stop.md). */
+  readonly #online: () => boolean | null;
   /** Looks at the providers' binaries; null when not given one. */
   readonly #cli: CliPort | null;
   /** Each provider's binary, as last looked at. */
@@ -1717,6 +1735,7 @@ export class AgentHost implements HostApi {
     if (offHold) this.#stopTimers.push(offHold);
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
+    this.#online = options.online ?? (() => hasNetwork());
     this.#pool = new AccountPool(
       {
         store: this.#store,
@@ -1750,6 +1769,8 @@ export class AgentHost implements HostApi {
           deliver: (sessionId, text, origin) =>
             this.#give(this.#requireSession(sessionId), text, origin),
           standingNote: (sessionId) => this.#waits.standingNote(sessionId),
+          cutOffByNetwork: (sessionId) =>
+            this.#waits.openOf(sessionId)?.network !== undefined,
           spawn: (request) => this.#spawn(request),
           interrupt: async (sessionId, origin) => {
             await this.#interrupt(
@@ -2135,6 +2156,7 @@ export class AgentHost implements HostApi {
       limitPlace: (sessionId) => this.#limitPlace(sessionId),
       limitRank: (sessionId) => this.#limitRank(sessionId),
       limitTick: () => this.#limitQueues(),
+      online: () => this.#online(),
       quiet: () => this.#quiet.demo(),
       wake: (sessionId, text) => this.#wake(sessionId, text),
       changed: (sessionId) => {
@@ -2646,6 +2668,7 @@ export class AgentHost implements HostApi {
         (session.status === "idle" || session.status === "error") &&
         !this.#waits.openOf(session.id)
       ) {
+        this.#networkStopCheck(session.id);
         this.#limitStopCheck(session.id);
         this.#outdatedCheck(session.id);
       }
@@ -11388,7 +11411,11 @@ export class AgentHost implements HostApi {
       this.#notify({ type: "session", session: this.#report(session) });
       return {};
     }
+    const network = command.action === "stop" &&
+      this.#waits.openOf(sessionId)?.network;
     await this.#waits.command(sessionId, command.action, command.issuedBy);
+    // Don't resume: the turn the network cut off is reported as it ended.
+    if (network) this.#bus?.turnEnded(sessionId);
     return {};
   }
 
@@ -12677,6 +12704,11 @@ export class AgentHost implements HostApi {
     // status change could not have reported.
     if (view.kind === "result") {
       this.#linkTurnRelays(session.id);
+      // Paused first, so its parent is not told of the cut-off turn.
+      const now = this.#store.session(session.id);
+      if (now?.status === "idle" || now?.status === "error") {
+        this.#networkStopCheck(session.id);
+      }
       this.#bus?.turnEnded(session.id);
       this.#redCi.turnEnded(
         session.id,
@@ -13178,6 +13210,16 @@ export class AgentHost implements HostApi {
         ? `Waiting on a background task: ${tasks[0]}`
         : `Waiting on ${tasks.length} background tasks: ${tasks.join("; ")}`;
     }
+    // A turn the network cut off is paused before anything hears it ended,
+    // so its parent is told of the resumed turn, not of the error; paused,
+    // not failed.
+    if (
+      (status === "idle" || status === "error") &&
+      this.#networkStopCheck(sessionId)
+    ) {
+      status = "idle";
+      detail = null;
+    }
     this.#scheduleRelease(sessionId, status);
     if (session.status === status && session.statusDetail === detail) return;
     // A turn that ends on a new question is something new for the user:
@@ -13670,6 +13712,66 @@ export class AgentHost implements HostApi {
       if (count > 0) this.#saveQueue(profile);
     }
     return { admit, queued };
+  }
+
+  /**
+   * A turn just ended: if a lost network connection cut it off, the session
+   * is paused, to be resumed with backoff once the machine has a network
+   * again (docs/network-stop.md). Past `MAX_NETWORK_RESUMES` stops in a row
+   * it is left as it ended, for the user. Each turn is looked at once.
+   * Returns whether it paused it.
+   */
+  #networkStopCheck(sessionId: string): boolean {
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived || session.role === "claims") {
+      return false;
+    }
+    const prompt = this.#store.lastEventOfKind(sessionId, "helm.prompt");
+    const after = Math.max(
+      prompt?.seq ?? 0,
+      this.#store.lastEventOfKind(sessionId, WAIT_KIND)?.seq ?? 0,
+      this.#networkChecked.get(sessionId) ?? 0,
+    );
+    const events = this.#store.eventsOfKinds(
+      sessionId,
+      ["result", "error", "helm.error", "assistant"],
+      after,
+    ).filter((event) => event.parentToolUseId === null);
+    const ends = events.filter((event) => event.kind !== "assistant");
+    if (ends.length === 0) return false;
+    this.#networkChecked.set(sessionId, ends.at(-1)!.seq);
+    // The turn's last end decides: a retry that then got through is no stop.
+    const end = ends.at(-1)!;
+    const failed = networkErrorText(end.kind, end.native) !== null ||
+      !turnSucceeded(end.native);
+    // Or the turn's last words are the CLI's notice of it.
+    const notice = networkNoticeText(
+      events.findLast((event) => event.kind === "assistant")?.text ?? null,
+    );
+    const text = failed
+      ? ends.map((event) => networkErrorText(event.kind, event.native))
+        .findLast((each) => each !== null && isNetworkError(each)) ?? notice
+      : notice;
+    if (!text) return false;
+    // Which stop in a row: one more than the last, if this turn was its
+    // resume, else the first.
+    const previous = this.#waits.lastNetwork(sessionId);
+    const resumed = previous !== null &&
+      (prompt?.text ?? "").includes(NETWORK_RESUME_LEAD.slice(1));
+    const attempt = resumed ? previous.attempt + 1 : 1;
+    if (attempt > MAX_NETWORK_RESUMES) return false;
+    const now = this.#now();
+    this.#waits.pauseForNetwork(session, {
+      provider: session.provider,
+      text: text.replace(/\s+/g, " ").trim().slice(0, 300),
+      attempt,
+      resumesAt: new Date(networkResumeAt(attempt, now)).toISOString(),
+    });
+    // Paused, not failed (a call from #setStatus says so itself).
+    if (this.#store.session(sessionId)?.status === "error") {
+      this.#setStatus(sessionId, "idle");
+    }
+    return true;
   }
 
   /**

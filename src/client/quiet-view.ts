@@ -134,7 +134,7 @@ export function quietHeld(
   let parked = 0;
   for (const session of sessions) {
     const wait = session.archived ? undefined : session.wait;
-    if (wait && !wait.user && !wait.limit) parked++;
+    if (wait && !wait.user && !wait.limit && !wait.network) parked++;
   }
   return { sessions: parked, builds: quiet.held?.length ?? 0 };
 }

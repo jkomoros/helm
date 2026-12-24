@@ -463,6 +463,22 @@ export const claudeEvents = {
       description,
     })),
   }),
+  /**
+   * A turn the network cut off: Claude Code's own last words and its error
+   * result, once its retries give up.
+   */
+  networkError: (
+    text =
+      "API Error: Can't reach the API server — check your internet or DNS " +
+      "(ENOTFOUND)",
+  ) => [
+    {
+      type: "assistant",
+      error: "unknown",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+    },
+    { type: "result", subtype: "success", is_error: true, result: text },
+  ],
   rateLimit: (window: string, utilization: number, resetsAt: number) => ({
     type: "rate_limit_event",
     rate_limit_info: {
@@ -521,6 +537,14 @@ export const acpEvents = {
     acpEvents.update("usage_update", { used, size }),
   ended: (stopReason = "end_turn") => ({ stopReason, usage: {} }),
   failed: (message: string) => ({ error: { code: -32000, message } }),
+  /** A prompt the network cut off: the details say what failed. */
+  networkFailed: () => ({
+    error: {
+      code: -32603,
+      message: "Internal error",
+      data: { details: "fetch failed: getaddrinfo ENOTFOUND" },
+    },
+  }),
 };
 
 /** Codex app-server notifications, as its driver hands them on. */
@@ -643,6 +667,23 @@ export const codexEvents = {
       }],
       status: phase === "started" ? "inProgress" : status,
     }),
+  /** A turn the network cut off, once Codex's own retries give up. */
+  networkFailed: (thread: string) => ({
+    method: "turn/completed",
+    params: {
+      threadId: thread,
+      turn: {
+        id: "turn-1",
+        status: "failed",
+        error: {
+          message: "stream disconnected before completion: error sending " +
+            "request for url (https://api.example.com/v1/responses)",
+          codexErrorInfo: { responseStreamDisconnected: {} },
+        },
+        durationMs: 2815,
+      },
+    },
+  }),
   error: (thread: string, message: string, willRetry = false) => ({
     method: "error",
     params: {

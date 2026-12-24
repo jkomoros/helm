@@ -1994,10 +1994,12 @@ export class WaitWatch {
     );
     const offline = pending.length > 0 && this.#port.online?.() === false;
     const held = new Set(offline ? pending : []);
-    for (const id of new Set([...this.#offline, ...held])) {
-      if (this.#offline.has(id) !== held.has(id)) this.#port.changed(id);
-    }
+    const before = this.#offline;
+    // Set before the rows are told, so they read the new hold.
     this.#offline = held;
+    for (const id of new Set([...before, ...held])) {
+      if (before.has(id) !== held.has(id)) this.#port.changed(id);
+    }
     return new Set(held);
   }
 

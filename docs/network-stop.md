@@ -19,7 +19,9 @@ is a lost connection's: ENOTFOUND, EAI_AGAIN, ECONNREFUSED, ECONNRESET,
 ETIMEDOUT, "Can't reach the API", "Connection error", "fetch failed", "stream
 disconnected", "error sending request", Codex's `responseStream*` and
 `httpConnectionFailed`. Never when the words also say a usage limit, a sign-in
-or permission failure (401, 403, OAuth, an invalid key), or a context window.
+or permission failure (401, 403, `authentication_error`, an invalid key, an
+expired token), or a context window. A token refresh that failed offline ("OAuth
+token refresh failed: getaddrinfo ENOTFOUND") is a network stop.
 
 The turn's last end decides: a retry that then got through is no stop. A turn
 that ends normally counts only if its last words are a CLI's short notice that
@@ -27,24 +29,30 @@ starts "API Error" (`networkNoticeText`), so an agent's own words about a
 network error, say from a build it ran, never count.
 
 At startup helm looks once at every idle or errored session with no wait, as it
-does for limit stops, so a stop logged while helm was down is paused too.
+does for limit stops, so a stop logged while helm was down is paused too: only
+one from the last 6 hours, since an older one the user has seen sit and left.
 
 ## Pausing and resuming
 
 The pause is a wait of helm's own with one `time` condition and a `network`
 field on its `helm.wait` event (`pauseForNetwork`, `src/host/waits.ts`): it
-lives in the log and survives a restart, replaces any wait the agent had, and
-waits on helm, not on the user, so it is out of Needs you. An errored session is
-set idle: paused, not failed.
+lives in the log and survives a restart, and waits on helm, not on the user, so
+it is out of Needs you. An errored session is set idle: paused, not failed. It
+replaces any wait the agent had, and the resume prompt names that one ("Your
+park_until wait (for: PR #12 merged) was dropped …"), so the agent parks again
+rather than think it still waits. Any other turn starting (a message from its
+parent or a peer) ends the pause: the session is at work again.
 
 - It falls due 1, 2, 5, 10, 10, 30, 30, 60, 60 and 60 minutes after each stop in
   a row. A stop counts as in a row when its turn was the last pause's resume.
   Past 10 the session is left as it ended, for the user.
 - When it falls due, helm looks at whether the machine has a network at all: an
   interface with an address that is not loopback, link-local or a tailnet's own
-  (`hasNetwork`). It sends nothing anywhere, and so cannot tell a dead upstream
-  from a live one; the backoff covers that. While there is none, the pause is
-  held, however long, and the hold does not count as a try.
+  (`hasNetwork`). It sends nothing anywhere (helm may reach only 127.0.0.1), so
+  it is a weak probe: it cannot tell a dead upstream from a live one, and a VM
+  bridge or a VPN can keep an address up offline. The backoff covers those.
+  While there is none, the pause is held and the hold does not count as a try,
+  up to its deadline, a day past the resume, which asks the user as any wait.
 - The wake is the carry-on prompt: "Your last turn was cut off by a lost network
   connection to Claude; it looks back now. Carry on where you stopped."
 - A message from the user ends the pause and resumes it at once, as any wait.

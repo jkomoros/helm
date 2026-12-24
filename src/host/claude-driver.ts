@@ -28,6 +28,7 @@ import { z } from "zod";
 import { childEnv } from "./child-env.ts";
 import { CheckoutGuard, hookCwd } from "./guard.ts";
 import { isRecord } from "./json-rpc.ts";
+import { parseClaudeResets } from "./resets.ts";
 import type { AgentProcess } from "./load.ts";
 import type {
   AgentDriver,
@@ -1100,7 +1101,9 @@ export function parseClaudeUsage(native: unknown): UsageReport | null {
       status: used !== null && used >= 100 ? "rejected" : "allowed",
     }];
   });
-  return limits.length > 0 ? { limits, native } : null;
+  return limits.length > 0
+    ? { limits, resets: parseClaudeResets(native), native }
+    : null;
 }
 
 function describeAccount(info: SdkAccount): ProfileAccount | null {

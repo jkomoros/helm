@@ -3425,6 +3425,30 @@ export interface CheckProfileCommand extends CommandBase {
 }
 
 /**
+ * Spends one of an account's usage-limit resets, through its provider's own
+ * interface (docs/limit-resets.md). Only the human's own command can, and
+ * only where the provider offers a way (Codex). `key` names the attempt, so
+ * a retry of it cannot spend twice.
+ */
+export interface UseResetCommand extends CommandBase {
+  kind: "use-reset";
+  profile: string;
+  /** The offer's id, as the page showed it; null for the provider's pick. */
+  offerId: string | null;
+  key: string;
+}
+
+/**
+ * Lets every session a usage limit paused on an account fall due now, a few
+ * at a time as at a reset: for after the user spent a reset in the
+ * provider's own CLI. Only the human's own command can.
+ */
+export interface ResumeLimitQueueCommand extends CommandBase {
+  kind: "resume-limit-queue";
+  profile: string;
+}
+
+/**
  * Pauses a profile (an account), or makes it active again. Paused, nothing
  * new goes there unasked: no default or least-used pick takes it, and a bus
  * child lands on it only when its provider has no active account left, the
@@ -3589,6 +3613,8 @@ export type Command =
   | RescueCheckoutCommand
   | UpdateCliCommand
   | CheckProfileCommand
+  | UseResetCommand
+  | ResumeLimitQueueCommand
   | SaveTemplateCommand
   | DeleteTemplateCommand
   | AcceptSuggestionCommand
@@ -3658,6 +3684,54 @@ export interface Receipt {
   result?: Record<string, unknown>;
   error?: { code: string; message: string };
   updatedAt: string;
+}
+
+/** One kind of usage-limit reset a provider granted an account. */
+export interface ResetOffer {
+  /** The provider's id for it, to spend it by; null when it gave none. */
+  id: string | null;
+  /** What it is, in the provider's words: "Full reset", "weekly". */
+  label: string;
+  description: string | null;
+  /** How many of it are left. */
+  count: number;
+  /** ISO. Null when it does not expire, or the provider did not say. */
+  expiresAt: string | null;
+  /** The provider is spending it now. */
+  pending?: true;
+  /** Why it cannot be used now, in the provider's words. */
+  blocked?: string;
+}
+
+/** The resets a provider's usage answer reports (src/host/resets.ts). */
+export interface ReportedResets {
+  /** How many resets in all. */
+  available: number;
+  /** Each kind, the soonest to expire first. */
+  offers: ResetOffer[];
+  /**
+   * The provider's own block, as JSON cut short, where helm reads a shape
+   * it has not seen filled in (Claude, Antigravity).
+   */
+  raw?: string;
+}
+
+/** The newest spend of a reset on an account, from helm's record of them. */
+export interface ResetSpend {
+  /** ISO. */
+  at: string;
+  /** `reset`, `nothingToReset`, `noCredit`, `alreadyRedeemed`, `unknown`. */
+  outcome: string;
+  /** The reset's label, as it was offered. */
+  label: string | null;
+}
+
+/** An account's usage-limit resets, as the page shows them. */
+export interface ProfileResets extends ReportedResets {
+  /** helm can spend one by itself; else the user does, in the provider's CLI. */
+  spendable: boolean;
+  /** The newest spend helm made there. */
+  last?: ResetSpend;
 }
 
 /** The newest usage window a profile's provider reported. */
@@ -3804,6 +3878,11 @@ export interface HostDescription {
    */
   signedOut: string[];
   /**
+   * The usage-limit resets each profile's account holds, or the newest
+   * spend there: only profiles with either (docs/limit-resets.md).
+   */
+  resets?: Record<string, ProfileResets>;
+  /**
    * The email to sign each profile in with, for its sign-in prompt: the one
    * it was last seen signed in to, else the config's `profileEmails`. Left
    * out, none known.
@@ -3944,6 +4023,8 @@ export type HostNotification =
   | { type: "account"; profile: string; account: ProfileAccount }
   /** A profile was found signed out, or signed in again. */
   | { type: "login"; profile: string; signedIn: boolean }
+  /** A profile's usage-limit resets changed; null when it has none. */
+  | { type: "resets"; profile: string; resets: ProfileResets | null }
   /** The profiles the user paused changed; here they all are. */
   | { type: "paused"; profiles: string[] }
   | { type: "claims"; summary: ClaimsSummary }

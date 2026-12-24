@@ -78,6 +78,8 @@ export class FakeDriver implements AgentDriver {
   carrySession?: AgentDriver["carrySession"];
   /** Set by a test to make this provider report limits when asked. */
   readUsage?: AgentDriver["readUsage"];
+  /** Set by a test to stand in for a provider that can spend a reset. */
+  spendReset?: AgentDriver["spendReset"];
   /** Set by a test to say limits come in this provider's events. */
   limitsInEvents?: boolean;
   /**

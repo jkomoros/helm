@@ -134,6 +134,8 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "rescue-checkout": {},
   "update-cli": { provider: "claude" },
   "check-profile": { profile: "p1" },
+  "use-reset": { profile: "p1", offerId: null, key: "k1" },
+  "resume-limit-queue": { profile: "p1" },
   "set-profile-paused": { profile: "p1", paused: true },
   "set-repo-worktree": { repoRoot: "/r", worktree: false },
   "set-repo-kind": { repoRoot: "/r", repoKind: "notes" },

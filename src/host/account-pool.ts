@@ -30,7 +30,9 @@ import type {
   ModelDescription,
   ProfileAccount,
   ProfileLimit,
+  ProfileResets,
   ProviderId,
+  ReportedResets,
   WorkspacePolicy,
 } from "./types.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
@@ -70,6 +72,7 @@ export class AccountPool {
   #models = new Map<string, ModelDescription[]>();
   #accounts = new Map<string, ProfileAccount>();
   #signedOut = new Set<string>();
+  #resets = new Map<string, ProfileResets>();
 
   constructor(port: AccountPoolPort, config: AccountPoolConfig) {
     this.#port = port;
@@ -444,6 +447,43 @@ export class AccountPool {
     return this.#accounts.get(profile);
   }
 
+  /** Each profile's usage-limit resets, or its newest spend of one. */
+  resets(): Record<string, ProfileResets> {
+    return Object.fromEntries(this.#resets);
+  }
+
+  resetsOf(profile: string): ProfileResets | null {
+    return this.#resets.get(profile) ?? null;
+  }
+
+  /**
+   * Keeps what a profile's provider just said of its resets, with helm's
+   * newest spend there; tells the page when either changed. With none of
+   * either, the profile has no entry.
+   */
+  setResets(
+    provider: ProviderId,
+    profile: string,
+    reported: ReportedResets | null,
+  ): void {
+    const last = this.#port.store.lastResetSpend(profile);
+    const next: ProfileResets | null =
+      (reported && reported.available > 0) || last
+        ? {
+          available: reported?.available ?? 0,
+          offers: reported?.offers ?? [],
+          ...(reported?.raw === undefined ? {} : { raw: reported.raw }),
+          spendable: this.#port.driverFor(provider).spendReset !== undefined,
+          ...(last ? { last } : {}),
+        }
+        : null;
+    const before = this.#resets.get(profile) ?? null;
+    if (JSON.stringify(next) === JSON.stringify(before)) return;
+    if (next) this.#resets.set(profile, next);
+    else this.#resets.delete(profile);
+    this.#port.notify({ type: "resets", profile, resets: next });
+  }
+
   signedOut(): string[] {
     return [...this.#signedOut];
   }
@@ -460,7 +500,13 @@ export class AccountPool {
   setSignedIn(profile: string, signedIn: boolean): void {
     if (signedIn !== this.#signedOut.has(profile)) return;
     if (signedIn) this.#signedOut.delete(profile);
-    else this.#signedOut.add(profile);
+    else {
+      this.#signedOut.add(profile);
+      // What a signed-out profile held is no longer known.
+      if (this.#resets.delete(profile)) {
+        this.#port.notify({ type: "resets", profile, resets: null });
+      }
+    }
     this.#port.notify({ type: "login", profile, signedIn });
   }
 
@@ -518,6 +564,8 @@ export class AccountPool {
         });
       }
       this.#port.notify({ type: "limits", limits: this.limits() });
+      // No word of resets is none: Claude and Antigravity leave them out.
+      this.setResets(provider, profile, report.resets ?? null);
     } catch (error) {
       if (this.#port.isStopped()) return;
       console.error(`helm: reading the limits of ${profile} failed`, error);

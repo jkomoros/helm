@@ -70,6 +70,7 @@ import {
   PANEL_DATA_MAX,
   type ProfileAccount,
   type ProfileLimit,
+  type ProfileResets,
   type PromptComment,
   PROVIDER_IDS,
   type QuietStatus,
@@ -136,6 +137,7 @@ export type ServerMessage =
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
   | { type: "login"; profile: string; signedIn: boolean }
+  | { type: "resets"; profile: string; resets: ProfileResets | null }
   /** The profiles the user paused changed; here they all are. */
   | { type: "paused"; profiles: string[] }
   /** helm's checkout has things out of place, or (null) no longer has. */
@@ -555,6 +557,12 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   "rescue-checkout": {},
   "update-cli": { provider: oneOf(["claude", "codex", "antigravity"]) },
   "check-profile": { profile: text(4096) },
+  "use-reset": {
+    profile: text(4096),
+    offerId: nullable(text(512)),
+    key: text(128),
+  },
+  "resume-limit-queue": { profile: text(4096) },
   "set-profile-paused": { profile: text(4096), paused: bool },
   "set-repo-worktree": { repoRoot: text(4096), worktree: bool },
   "set-repo-kind": { repoRoot: text(4096), repoKind: oneOf(["code", "notes"]) },

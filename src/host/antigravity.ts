@@ -12,6 +12,7 @@ import type { AcpAgent, RunCli } from "./acp-driver.ts";
 import type { UsageLimit, UsageReport } from "./driver.ts";
 import { isRecord } from "./json-rpc.ts";
 import { PROVIDERS } from "./providers.ts";
+import { parseAntigravityResets } from "./resets.ts";
 import type { ProfileAccount, ProfileDescription } from "./types.ts";
 
 /** `agy models`: an id and a name on each line, a tab between. */
@@ -72,7 +73,9 @@ export function parseUsage(text: string): UsageReport | null {
       status: left > 0 ? "allowed" : "rejected",
     }];
   });
-  return limits.length > 0 ? { limits, native } : null;
+  return limits.length > 0
+    ? { limits, resets: parseAntigravityResets(data), native }
+    : null;
 }
 
 export const ANTIGRAVITY: AcpAgent = {

@@ -16,7 +16,11 @@
 
 import type { AgentProcess } from "./load.ts";
 import type { KeptInfo } from "../keeper/client.ts";
-import type { InputOrigin, ProfileDescription } from "./types.ts";
+import type {
+  InputOrigin,
+  ProfileDescription,
+  ReportedResets,
+} from "./types.ts";
 
 export interface DriverCapabilities {
   prompt: boolean;
@@ -265,6 +269,11 @@ export interface UsageLimit {
 
 export interface UsageReport {
   limits: UsageLimit[];
+  /**
+   * The account's usage-limit resets. Left out or null when the provider's
+   * answer has no word of them.
+   */
+  resets?: ReportedResets | null;
   /** The provider's payload, verbatim. */
   native: unknown;
 }
@@ -366,6 +375,18 @@ export interface AgentDriver {
    * said nothing. Spends no quota.
    */
   readUsage?(configDir: string | undefined): Promise<UsageReport | null>;
+  /**
+   * Spends one of the account's usage-limit resets: the one with this id,
+   * or the provider's pick for null. `key` names the attempt, the same on a
+   * retry. Resolves to the provider's word for what happened: `reset`,
+   * `nothingToReset`, `noCredit` or `alreadyRedeemed`. A driver without it
+   * cannot spend one: the user does, in the provider's own CLI.
+   */
+  spendReset?(
+    configDir: string | undefined,
+    offerId: string | null,
+    key: string,
+  ): Promise<string>;
   /**
    * Whether the provider's own events report the limits as a session runs,
    * so they need not be read again after each turn.

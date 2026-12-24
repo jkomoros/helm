@@ -24,6 +24,7 @@ import {
   type RpcProcess,
   spawnRpcProcess,
 } from "./json-rpc.ts";
+import { parseCodexResets } from "./resets.ts";
 import type { AgentProcess } from "./load.ts";
 import type {
   AgentDriver,
@@ -616,6 +617,30 @@ export class CodexDriver implements AgentDriver {
     );
   }
 
+  /**
+   * Spends a reset credit, as app-server's own client would
+   * (`account/rateLimitResetCredit/consume`). The key makes a retry of the
+   * same attempt spend nothing more.
+   */
+  async spendReset(
+    configDir: string | undefined,
+    offerId: string | null,
+    key: string,
+  ): Promise<string> {
+    return await this.#ask(configDir, async (connection) => {
+      const answer = await connection.request(
+        "account/rateLimitResetCredit/consume",
+        {
+          idempotencyKey: key,
+          ...(offerId === null ? {} : { creditId: offerId }),
+        },
+      );
+      return isRecord(answer) && typeof answer.outcome === "string"
+        ? answer.outcome
+        : "unknown";
+    });
+  }
+
   /** Asks a live app-server of the profile, or else one started to answer. */
   async #ask<T>(
     configDir: string | undefined,
@@ -1071,5 +1096,7 @@ export function parseCodexUsage(native: unknown): UsageReport | null {
       : new Date(each.resetsAt * 1000).toISOString(),
     status: each.status,
   }));
-  return limits.length > 0 ? { limits, native } : null;
+  return limits.length > 0
+    ? { limits, resets: parseCodexResets(native), native }
+    : null;
 }

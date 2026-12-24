@@ -448,3 +448,48 @@ Deno.test("an answer older than the age cap folds into past answers by itself", 
   assertEquals(page.entries.map((each) => each.text), ["No, green."]);
   await r.host.stop();
 });
+
+Deno.test("a turn end of no turn answers nothing: the turn that runs does", async () => {
+  const r = await rig();
+  const id = await r.start("warm up");
+  r.finish(id, "Ready.");
+  await settle();
+  // Asked to be told, the agent resumes and ends at once, having run no
+  // turn, and the user asks again before the real turn.
+  await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "what happened?",
+    flagged: true,
+  });
+  await settle();
+  r.driver.emit(id, { type: "result", subtype: "success", num_turns: 0 });
+  await settle();
+  assert(!record(r, id).phase?.answer?.flagged);
+  await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "is it done?",
+    flagged: true,
+  });
+  await settle();
+  r.finish(id, "Yes, it landed.");
+  await settle();
+  const answers = r.host.sessionOverview(id)!.answers!;
+  // The warm-up's, then one answer to both questions.
+  assertEquals(answers.length, 2);
+  assertEquals(answers[1].asked, "what happened? · is it done?");
+  assert(answerPending(record(r, id)));
+  // One acknowledgement clears it: no wordless answer is left behind,
+  // flagged, to keep the row in Needs you.
+  const acked = await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answers[1].end,
+  });
+  assertEquals(acked.status, "succeeded", JSON.stringify(acked));
+  await settle();
+  assert(!record(r, id).phase?.answer?.flagged);
+  assert(!answerPending(record(r, id)));
+  await r.host.stop();
+});

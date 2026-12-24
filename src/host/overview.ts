@@ -437,8 +437,14 @@ export class OverviewFold {
       this.points.push(event.seq);
       this.lastTurnEnd = event.seq;
       // The first turn to end after a message of the user's answers it; one
-      // that ended in error answers nothing.
-      if (this.asked.some((each) => each.end === 0)) {
+      // that ended in error answers nothing. A result of no turn at all (a
+      // resumed agent that ended before it read the message) neither answers
+      // nor drops it: the turn that does run answers it. Taken as the answer,
+      // its no words gave the overview no card to acknowledge, while the row
+      // still held the answer, flagged, in Needs you.
+      const empty = event.kind === "result" && isRecord(event.native) &&
+        event.native.num_turns === 0;
+      if (!empty && this.asked.some((each) => each.end === 0)) {
         const ok = event.kind === "result";
         if (ok) {
           this.answered.push({

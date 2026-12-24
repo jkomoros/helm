@@ -56,6 +56,7 @@ import {
   type ProfileLimit,
   type Receipt,
   type ReceiptStatus,
+  type ResetSpend,
   type SendDraft,
   type SessionDeadline,
   type SessionFilter,
@@ -384,6 +385,26 @@ CREATE TABLE IF NOT EXISTS resume_queues (
   -- A ResumeQueueState, as JSON.
   state TEXT NOT NULL
 ) WITHOUT ROWID;
+-- Each attempt to spend an account's usage-limit reset
+-- (docs/limit-resets.md): append-only, never changed.
+CREATE TABLE IF NOT EXISTS reset_spends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  -- The offer's id and label as the provider gave them; null when it gave none.
+  offer TEXT,
+  label TEXT,
+  -- The attempt's idempotency key.
+  key TEXT NOT NULL,
+  -- The provider's word (reset, nothingToReset, noCredit, alreadyRedeemed),
+  -- or unknown when it did not answer.
+  outcome TEXT NOT NULL,
+  -- Who asked: the command's issuer.
+  issued_by TEXT NOT NULL,
+  -- The account's windows before and after, as JSON.
+  usage_before TEXT NOT NULL,
+  usage_after TEXT NOT NULL
+);
 -- Each look an agent took for patterns, ended or not.
 CREATE TABLE IF NOT EXISTS template_looks (
   id TEXT PRIMARY KEY,
@@ -3243,6 +3264,51 @@ export class Store {
 
   dropLifecycleWatch(sessionId: string): void {
     this.#run("DELETE FROM lifecycle_watch WHERE session_id = ?", sessionId);
+  }
+
+  /** Records one attempt to spend an account's usage-limit reset. */
+  recordResetSpend(spend: {
+    at: string;
+    profile: string;
+    offer: string | null;
+    label: string | null;
+    key: string;
+    outcome: string;
+    issuedBy: string;
+    before: unknown;
+    after: unknown;
+  }): void {
+    this.#run(
+      `INSERT INTO reset_spends
+         (at, profile, offer, label, key, outcome, issued_by, usage_before,
+          usage_after)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      spend.at,
+      spend.profile,
+      spend.offer,
+      spend.label,
+      spend.key,
+      spend.outcome,
+      spend.issuedBy,
+      JSON.stringify(spend.before),
+      JSON.stringify(spend.after),
+    );
+  }
+
+  /** The newest attempt to spend a reset on an account, if any. */
+  lastResetSpend(profile: string): ResetSpend | null {
+    const [row] = this.#all(
+      `SELECT at, outcome, label FROM reset_spends
+       WHERE profile = ? ORDER BY id DESC LIMIT 1`,
+      profile,
+    );
+    return row
+      ? {
+        at: row.at as string,
+        outcome: row.outcome as string,
+        label: row.label as string | null,
+      }
+      : null;
   }
 
   /** Each account's resume queue state, as JSON read back (unchecked). */

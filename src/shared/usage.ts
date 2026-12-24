@@ -20,7 +20,12 @@ import { type Spare, spareOf } from "../host/spare.ts";
 import { SCOPE_WINDOW } from "../host/usage-scope.ts";
 import { LIMIT_STOP_WINDOW } from "../host/limit-stop.ts";
 import { TOP_TIER_MARK } from "./top-tier.ts";
-import type { ProfileLimit, ProviderId } from "../host/types.ts";
+import type {
+  ProfileLimit,
+  ProfileResets,
+  ProviderId,
+  ResetOffer,
+} from "../host/types.ts";
 
 /** The windows the page shows, by their full names. Others are left out. */
 export const WINDOW_LABEL: Record<string, string> = {
@@ -1115,4 +1120,158 @@ export function resumeQueue(
       reason: session.wait!.limit!.rank?.reason ?? null,
     })),
   };
+}
+
+// Usage-limit resets (docs/limit-resets.md)
+
+/** A reset that expires this soon is worth a nudge: use it or lose it. */
+export const RESET_EXPIRES_SOON_MS = 3 * 86_400_000;
+
+/** A span, briefly: `40m`, `5h`, `2d 3h`. */
+export function spanText(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const rest = hours % 24;
+  return `${Math.floor(hours / 24)}d${rest ? ` ${rest}h` : ""}`;
+}
+
+/** When an offer expires, for its row: `expires Jan 22`, `expires in 5h`. */
+export function resetExpiry(
+  offer: Pick<ResetOffer, "expiresAt">,
+  now = Date.now(),
+): string {
+  if (!offer.expiresAt) return "";
+  const at = Date.parse(offer.expiresAt);
+  if (at <= now) return "expired";
+  if (at - now <= 86_400_000) return `expires in ${spanText(at - now)}`;
+  return `expires ${
+    new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+  }`;
+}
+
+/** Whether any of an account's resets expires within `RESET_EXPIRES_SOON_MS`. */
+export function resetsExpireSoon(
+  resets: Pick<ProfileResets, "offers">,
+  now = Date.now(),
+): boolean {
+  return resets.offers.some((offer) => {
+    if (!offer.expiresAt) return false;
+    const left = Date.parse(offer.expiresAt) - now;
+    return left > 0 && left <= RESET_EXPIRES_SOON_MS;
+  });
+}
+
+/** An offer in a line: `Full reset · expires Jan 22`, `weekly ×2`. */
+export function resetOfferLine(offer: ResetOffer, now = Date.now()): string {
+  return [
+    `${offer.label}${offer.count > 1 ? ` ×${offer.count}` : ""}`,
+    resetExpiry(offer, now),
+    offer.pending ? "being used" : "",
+    offer.blocked ? `can't be used: ${offer.blocked}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+/**
+ * The mark on an account's usage row while it holds resets: how many, and
+ * in its hover what they are. Null with none.
+ */
+export function resetsBadge(
+  resets: ProfileResets | null | undefined,
+  now = Date.now(),
+): { text: string; title: string; soon: boolean } | null {
+  if (!resets || resets.available <= 0) return null;
+  const many = resets.available === 1 ? "reset" : "resets";
+  return {
+    text: `↺${resets.available}`,
+    title: [
+      `${resets.available} usage-limit ${many} to use:`,
+      ...resets.offers.map((offer) => `  ${resetOfferLine(offer, now)}`),
+      "Open the account to use one.",
+    ].join("\n"),
+    soon: resetsExpireSoon(resets, now),
+  };
+}
+
+/**
+ * What the user should weigh before spending a reset, a line each: when the
+ * limit lifts by itself (a reset that saves 40 minutes is rarely worth one
+ * that lasts a month), each window as it stands, and what is left after.
+ */
+export function resetConfirmLines(
+  offer: ResetOffer,
+  resets: Pick<ProfileResets, "available">,
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): string[] {
+  const blocked = blockedUntil(limits, now);
+  const expiry = resetExpiry(offer, now);
+  const left = resets.available - 1;
+  return [
+    blocked === null
+      ? "This account is not at a limit now: a reset would refill limits " +
+        "that still have room."
+      : `The limit lifts by itself in ${spanText(blocked - now)}: a reset ` +
+        "saves that wait.",
+    ...limits.filter((limit) =>
+      limit.window in WINDOW_LABEL && percentOf(limit) !== null
+    ).map((limit) => {
+      const reset = resetTime(limit.resetsAt, now);
+      return `${shortWindowLabel(limit.window)}: ${percentOf(limit)}% used${
+        reset ? `, resets ${reset}` : ""
+      }`;
+    }),
+    `${offer.label}${expiry ? ` (${expiry})` : ""}: ${
+      left > 0 ? `${left} left after this` : "the last one"
+    }. It cannot be undone.`,
+  ];
+}
+
+/**
+ * How to use a reset where helm cannot: the provider's own CLI on that
+ * profile, and what to do in it. Null where helm spends it itself.
+ */
+export function resetCommand(
+  provider: string,
+  profile: string,
+): { command: string; then: string } | null {
+  const dir = shellPath(profile);
+  const named = profile !== PROVIDERS[provider as ProviderId]?.configDir;
+  switch (provider) {
+    case "claude":
+      return {
+        command: `${named ? `CLAUDE_CONFIG_DIR=${dir} ` : ""}claude`,
+        then: "then type /limit-reset",
+      };
+    case "antigravity":
+      return {
+        command: "agy",
+        then: "then type /usage and use Reset now under Banked Resets",
+      };
+    default:
+      return null;
+  }
+}
+
+/** What a spend came to, in words, for the account's row. */
+export function resetSpendLine(
+  last: NonNullable<ProfileResets["last"]>,
+  now = Date.now(),
+): string {
+  const since = Math.max(0, now - Date.parse(last.at));
+  const ago = since < 60_000 ? "just now" : `${spanText(since)} ago`;
+  const what = last.label ?? "A reset";
+  switch (last.outcome) {
+    case "reset":
+      return `${what} used ${ago}: limits refilled.`;
+    case "nothingToReset":
+      return `${what} was not used ${ago}: nothing to reset.`;
+    case "noCredit":
+    case "alreadyRedeemed":
+      return `${what} was already gone ${ago}.`;
+    default:
+      return `${what}: the provider did not answer ${ago}. Refresh ` +
+        "to see whether it was used.";
+  }
 }

@@ -564,6 +564,7 @@ import {
   type RemoveAllowRuleCommand,
   type RepoInfo,
   type RescueCheckoutCommand,
+  type ResumeLimitQueueCommand,
   type RouteCommand,
   type SaveDreamCommand,
   type SaveTemplateCommand,
@@ -609,6 +610,7 @@ import {
   tokenOfIssuer,
   type ToSubagentEvent,
   type UpdateCliCommand,
+  type UseResetCommand,
   WAIT_KIND,
   type WaitCommand,
   WAITING_ON_USER_KIND,
@@ -3063,6 +3065,7 @@ export class AgentHost implements HostApi {
       models: this.#pool.allModels(),
       accounts: this.#pool.accounts(),
       signedOut: this.#pool.signedOut(),
+      resets: this.#pool.resets(),
       ...this.#signInEmails(),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#folders(),
@@ -3738,6 +3741,177 @@ export class AgentHost implements HostApi {
     }
     this.#pool.setPaused(command.profile, command.paused, command.issuedBy);
     return { profile: command.profile, paused: command.paused };
+  }
+
+  /** The accounts a reset is being spent on now: one at a time each. */
+  #spendingReset = new Set<string>();
+
+  /**
+   * Spends one of an account's usage-limit resets, at the human's word
+   * only, through the provider's own interface (docs/limit-resets.md). The
+   * offer is read again first, so one already gone is not asked for; every
+   * attempt is recorded; and only the provider's `reset` unblocks the
+   * account and lets its paused sessions go.
+   */
+  async #useReset(command: UseResetCommand): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user spends an account's reset.",
+      );
+    }
+    const { profile } = command;
+    const provider = this.#providerOfProfile(profile);
+    if (!provider) {
+      throw new CommandError(
+        "unknown-profile",
+        `${profile} is not a profile helm uses.`,
+      );
+    }
+    const driver = this.#drivers.get(provider);
+    if (!driver?.spendReset) {
+      throw new CommandError(
+        "unsupported",
+        `${PROVIDERS[provider].agent} offers helm no way to spend a reset: ` +
+          "use it in its own CLI.",
+      );
+    }
+    if (this.#spendingReset.has(profile)) {
+      throw new CommandError(
+        "busy",
+        "A reset is already being spent on this account.",
+      );
+    }
+    this.#spendingReset.add(profile);
+    try {
+      await this.#pool.refreshUsage(provider, profile);
+      const offers = this.#pool.resetsOf(profile)?.offers ?? [];
+      const offer = command.offerId === null
+        ? offers.find((each) => !each.pending)
+        : offers.find((each) => each.id === command.offerId);
+      if (!offer || offer.pending) {
+        throw new CommandError(
+          "gone",
+          offer
+            ? "The provider is already spending that reset."
+            : "That reset is no longer on offer.",
+        );
+      }
+      const windows = () =>
+        this.limits().filter((limit) => limit.profile === profile).map((
+          { window, status, utilization, resetsAt },
+        ) => ({ window, status, utilization, resetsAt }));
+      const before = windows();
+      let outcome = "unknown";
+      let failure: unknown = null;
+      try {
+        outcome = await driver.spendReset(
+          this.#pool.configDir(provider, profile),
+          command.offerId,
+          command.key,
+        );
+      } catch (error) {
+        failure = error;
+      }
+      if (outcome === "reset") {
+        // The provider's word that the limits are refilled.
+        this.#store.writeLimit({
+          profile,
+          window: LIMIT_STOP_WINDOW,
+          status: "allowed",
+          utilization: null,
+          resetsAt: null,
+        });
+      }
+      await this.#pool.refreshUsage(provider, profile);
+      this.#store.recordResetSpend({
+        at: new Date(this.#now()).toISOString(),
+        profile,
+        offer: command.offerId,
+        label: offer.label,
+        key: command.key,
+        outcome,
+        issuedBy: command.issuedBy,
+        before,
+        after: windows(),
+      });
+      // The record is part of what the page shows of the account.
+      this.#pool.setResets(provider, profile, this.#pool.resetsOf(profile));
+      if (failure !== null) {
+        console.error(`helm: spending a reset on ${profile} failed`, failure);
+        throw new CommandError(
+          "unknown-outcome",
+          "The provider did not answer, so helm cannot tell whether the " +
+            "reset was used. The account shows what it reports now.",
+        );
+      }
+      const resumed = outcome === "reset" ? this.#letLimitPausesGo(profile) : 0;
+      return { outcome, resumed };
+    } finally {
+      this.#spendingReset.delete(profile);
+    }
+  }
+
+  /**
+   * The user's word that an account's limits are refilled (a reset spent in
+   * the provider's own CLI): its figures are read again, helm's own record
+   * of the stop is cleared, and its paused sessions fall due now. They
+   * still go a few at a time, and are held if the provider's windows still
+   * refuse (docs/limit-stop.md).
+   */
+  async #resumeLimitQueue(
+    command: ResumeLimitQueueCommand,
+  ): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user resumes an account's paused sessions.",
+      );
+    }
+    const { profile } = command;
+    const provider = this.#providerOfProfile(profile);
+    if (!provider) {
+      throw new CommandError(
+        "unknown-profile",
+        `${profile} is not a profile helm uses.`,
+      );
+    }
+    await this.#pool.refreshUsage(provider, profile);
+    this.#store.writeLimit({
+      profile,
+      window: LIMIT_STOP_WINDOW,
+      status: "allowed",
+      utilization: null,
+      resetsAt: null,
+    });
+    this.#notify({ type: "limits", limits: this.limits() });
+    return { resumed: this.#letLimitPausesGo(profile) };
+  }
+
+  /**
+   * Makes every open usage-limit pause on an account due now: each is
+   * paused afresh with now as its resume time, so the log says so and a
+   * restart keeps it. How many there were.
+   */
+  #letLimitPausesGo(profile: string): number {
+    const now = new Date(this.#now()).toISOString();
+    let count = 0;
+    for (const { sessionId, wait } of this.#waits.openLimits()) {
+      const session = this.#store.session(sessionId);
+      if (!session || !wait.limit || wait.limit.profile !== profile) continue;
+      if (Date.parse(wait.limit.resumesAt) > this.#now()) {
+        this.#waits.pauseForLimit(session, {
+          ...wait.limit,
+          resumesAt: now,
+          backoffMs: null,
+        });
+      }
+      count++;
+    }
+    this.#notify({ type: "limits", limits: this.limits() });
+    return count;
   }
 
   #profiles(provider: ProviderId): string[] {
@@ -6244,6 +6418,8 @@ export class AgentHost implements HostApi {
         command.kind === "update-cli" ||
         (command.kind === "red-ci" && command.action !== "fix") ||
         command.kind === "check-profile" ||
+        command.kind === "use-reset" ||
+        command.kind === "resume-limit-queue" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
         command.kind === "set-repo-worktree" ||
         command.kind === "set-repo-kind" ||
@@ -6396,6 +6572,11 @@ export class AgentHost implements HostApi {
         await this.#checkProfile(provider, command.profile);
         return { signedIn: !this.#pool.isSignedOut(command.profile) };
       })();
+    } else if (command.kind === "use-reset") {
+      // Belongs to no session: the account's own.
+      outcome = this.#useReset(command);
+    } else if (command.kind === "resume-limit-queue") {
+      outcome = this.#resumeLimitQueue(command);
     } else if (command.kind === "spend-spare") {
       // Starts a session of its own, the run's spender.
       outcome = this.#spare.spendSpare(command, sessionId!);
@@ -6990,6 +7171,8 @@ export class AgentHost implements HostApi {
       | RedCiCommand
       | IdleSweepCommand
       | CheckProfileCommand
+      | UseResetCommand
+      | ResumeLimitQueueCommand
       | SetProfilePausedCommand
       | SetRepoWorktreeCommand
       | SetRepoKindCommand

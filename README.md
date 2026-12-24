@@ -1146,6 +1146,13 @@ experimental `/usage` call for Claude (a binary without it gives no figures,
 nothing worse), app-server's `account/rateLimits/read` for Codex, `agy usage`
 for Antigravity. A profile signed in with no figures yet says "no usage yet".
 
+The same answers say which accounts hold a usage-limit reset: a credit the
+provider granted, which refills the account's limits before they reset by
+themselves. The panel marks such an account (`↺2`), lists each reset with its
+kind and expiry, and for Codex spends one on the user's confirmation; for Claude
+and Antigravity, which offer that only in their terminal UIs, it gives the
+command to run. See [docs/limit-resets.md](docs/limit-resets.md).
+
 ### And like `codex` in a terminal
 
 Set in `codex-driver.ts`: `codex app-server` started in the session's directory,
@@ -1689,6 +1696,10 @@ starts none another helm already has.
     `rateLimitReachedType` `rate_limit_reached`) while `credits` says the
     account has credits to draw on. Codex has no "using credits" flag, so this
     is helm's reading of its report.
+- Usage-limit resets: spending one (`use-reset`) and letting an account's paused
+  sessions go early (`resume-limit-queue`) are the user's own commands only, as
+  pausing an account is. Each spend is recorded in the store, and helm never
+  spends one by itself (docs/limit-resets.md).
 - Held acts: every permission request the provider makes is stored before it is
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases
@@ -1855,6 +1866,9 @@ starts none another helm already has.
   is not covered; nor is the small call that names a new session, which helm
   cannot interrupt (it is skipped on a profile known to be spending credits).
   Codex's coverage is only as good as the inference above.
+- **Spending a reset cannot be undone, and "only the user" is as strong as the
+  local key.** An agent that reaches helm as above could send `use-reset` as the
+  user. The record of spends would show it; nothing would stop it.
 - A reserve profile is recognised by its path. Two profiles signed in to the
   same account are two profiles to helm, so a reserve account reached through a
   second, unmarked profile is not reserve.

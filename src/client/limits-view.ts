@@ -13,6 +13,7 @@ import type {
   KeepAwakeStatus,
   LoadStatus,
   ProfileLimit,
+  ProfileResets,
   ProviderDescription,
   QuietStatus,
   RemoteCpuStatus,
@@ -38,10 +39,15 @@ import {
   providerBlockedUntil,
   providerGlyph,
   RESET_SOON_MS,
+  resetCommand,
+  resetConfirmLines,
   resetFull,
   resetGlance,
+  resetOfferLine,
   resetRowGlance,
+  resetsBadge,
   resetSoon,
+  resetSpendLine,
   resetTime,
   resumeQueue,
   shortProfile,
@@ -86,8 +92,18 @@ export interface LimitsCtx {
   readonly showingReserve: boolean;
   /** The profiles whose resume queue is open. */
   readonly openQueues: ReadonlySet<string>;
+  /** The reset the user is asked to confirm spending, if any. */
+  readonly confirmingReset: { profile: string; offerId: string | null } | null;
   /** Commands in flight, by busy key. */
   readonly busy: ReadonlySet<string>;
+  /** The account's usage-limit resets, or its newest spend of one. */
+  resets(profile: string): ProfileResets | null;
+  /** Opens the confirm step for one of an account's resets; null closes it. */
+  askReset(ask: { profile: string; offerId: string | null } | null): void;
+  /** Spends the reset being confirmed. */
+  useReset(): void;
+  /** Lets an account's paused sessions fall due now. */
+  resumeAll(profile: string): void;
   login(profile: string): LoginState;
   isReserve(profile: string): boolean;
   isPaused(profile: string): boolean;
@@ -265,7 +281,10 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
               : ""}${usageTitle(ctx, row)}"
             @click="${() => show("detail")}"
           >
-            ${usageName(ctx, row)} ${profileBlocked(ctx, row.profile)
+            ${usageName(ctx, row)} ${profileBlocked(
+                ctx,
+                row.profile,
+              )
               ? blockedGlance(ctx, row.profile)
               : profileRisk(ctx, row.profile)
               ? riskGlance(ctx, row.profile)
@@ -556,7 +575,7 @@ function usageName(ctx: LimitsCtx, row: ProfileUsage): TemplateResult {
           title="Paused: nothing new goes here unless you ask for it"
         >paused</span>
       `
-      : nothing}</span>
+      : nothing}${resetsMark(ctx, row.profile)}</span>
   `;
 }
 
@@ -881,7 +900,124 @@ function usageDetail(ctx: LimitsCtx, row: ProfileUsage): TemplateResult {
             </div>
           `
         )}
-      ${resumeQueueView(ctx, row.profile)}
+      ${resetsView(ctx, row)} ${resumeQueueView(ctx, row.profile)}
+    </div>
+  `;
+}
+
+/** The mark on an account's row while it holds usage-limit resets. */
+function resetsMark(
+  ctx: LimitsCtx,
+  profile: string,
+): TemplateResult | typeof nothing {
+  const badge = resetsBadge(ctx.resets(profile));
+  if (!badge) return nothing;
+  return html`
+    <span class="usage-resets ${badge.soon ? "soon" : ""}" title="${badge
+      .title}">${badge.text}</span>
+  `;
+}
+
+/**
+ * An account's usage-limit resets, under its windows: each on offer, and
+ * the way to use one. Where helm can spend it (Codex), a button and a
+ * confirm step that says what it would save; elsewhere the provider's own
+ * command to run. Then the newest spend (docs/limit-resets.md).
+ */
+function resetsView(
+  ctx: LimitsCtx,
+  row: ProfileUsage,
+): TemplateResult | typeof nothing {
+  const resets = ctx.resets(row.profile);
+  if (!resets) return nothing;
+  const { profile } = row;
+  const asked = ctx.confirmingReset?.profile === profile
+    ? ctx.confirmingReset
+    : null;
+  const busy = ctx.busy.has(`reset:${profile}`);
+  const how = row.provider ? resetCommand(row.provider, profile) : null;
+  const limits = ctx.limits.filter((limit) => limit.profile === profile);
+  return html`
+    <div class="usage-reset-offers">
+      ${resets.available > 0
+        ? html`
+          <div class="usage-reset-head">
+            ${resets.available === 1
+              ? "1 limit reset"
+              : `${resets.available} limit resets`} to use
+          </div>
+        `
+        : nothing}
+      ${resets.offers.map((offer) => {
+        const confirming = asked !== null && asked.offerId === offer.id;
+        return html`
+          <div class="usage-reset-offer" title="${offer.description ?? ""}">
+            <span class="usage-reset-what">${resetOfferLine(offer)}</span>
+            ${resets.spendable && !offer.pending && !offer.blocked &&
+                !confirming
+              ? html`
+                <button
+                  type="button"
+                  class="usage-check"
+                  ?disabled="${busy}"
+                  @click="${() => ctx.askReset({ profile, offerId: offer.id })}"
+                >Use reset…</button>
+              `
+              : nothing}
+          </div>
+          ${confirming
+            ? html`
+              <div class="usage-reset-confirm" role="group"
+                aria-label="Use ${offer.label}?">
+                ${offer.description
+                  ? html`<p>${offer.description}</p>`
+                  : nothing}
+                <ul>
+                  ${resetConfirmLines(offer, resets, limits).map((line) =>
+                    html`<li>${line}</li>`
+                  )}
+                </ul>
+                <div class="usage-reset-actions">
+                  <button
+                    type="button"
+                    class="usage-check"
+                    ?disabled="${busy}"
+                    @click="${() => ctx.askReset(null)}"
+                  >Keep it</button>
+                  <button
+                    type="button"
+                    class="usage-check danger"
+                    ?disabled="${busy}"
+                    @click="${() => ctx.useReset()}"
+                  >${busy ? "Using…" : `Use ${offer.label}`}</button>
+                </div>
+              </div>
+            `
+            : nothing}
+        `;
+      })}
+      ${resets.available > 0 && !resets.spendable && how
+        ? html`
+          <div class="usage-login">
+            <p>helm cannot use these itself. Run this in a terminal, ${how
+              .then}; then Resume all now, if sessions are paused here:</p>
+            ${copyable(html`<pre>${how.command}</pre>`)}
+          </div>
+        `
+        : nothing}
+      ${resets.raw && resets.available > 0
+        ? html`
+          <details class="usage-reset-raw">
+            <summary>What the provider reported</summary>
+            <pre>${resets.raw}</pre>
+          </details>
+        `
+        : nothing}
+      ${resets.last
+        ? html`<div class="usage-reset-last">${
+          resetSpendLine(resets.last)
+        }</div>`
+        : nothing}
     </div>
   `;
 }
@@ -917,8 +1053,18 @@ function resumeQueueView(
       >
         ${foldChevron()} ${queue.head}${queue.held
           ? " · held"
-          : ""}${queue.ranked ? " · ranked by agent" : ""}
+          : ""}${queue.ranked ? " · ranked by agent" : ""}${resetsBadge(
+            ctx.resets(profile),
+          )
+          ? html`
+            <span
+              class="usage-resets"
+              title="This account holds a limit reset, which could resume these now. Open to see."
+            >· ↺ reset</span>
+          `
+          : nothing}
       </button>
+      ${open ? resumeQueueActions(ctx, profile) : nothing}
       ${open
         ? html`
           <ol class="resume-queue-list">
@@ -965,6 +1111,50 @@ function resumeQueueView(
               `
             )}
           </ol>
+        `
+        : nothing}
+    </div>
+  `;
+}
+
+/** A wait this long for the limit to lift is worth a reset. */
+const RESET_WORTH_MS = 6 * 3_600_000;
+
+/**
+ * Above an open resume queue: Resume all now, for after a reset used in
+ * the provider's own CLI; and, where helm can spend one and the limit is
+ * hours from lifting, the way to the reset's confirm step.
+ */
+function resumeQueueActions(ctx: LimitsCtx, profile: string): TemplateResult {
+  const resets = ctx.resets(profile);
+  const offer = resets?.spendable
+    ? resets.offers.find((each) => !each.pending && !each.blocked)
+    : undefined;
+  const until = blockedUntil(
+    ctx.limits.filter((limit) => limit.profile === profile),
+  );
+  const worth = until !== null && until - Date.now() > RESET_WORTH_MS;
+  const busy = ctx.busy.has(`resume-all:${profile}`);
+  return html`
+    <div class="resume-queue-actions">
+      <button
+        type="button"
+        class="usage-check"
+        title="For after you used a limit reset in the provider's own CLI: helm reads the account's usage again, and these sessions resume a few at a time. If the limit has not lifted, they pause again."
+        ?disabled="${busy}"
+        @click="${() => ctx.resumeAll(profile)}"
+      >${busy ? "Resuming…" : "Resume all now"}</button>
+      ${offer && worth
+        ? html`
+          <button
+            type="button"
+            class="usage-check"
+            title="This account holds a limit reset. See what it would save before using it."
+            @click="${() => {
+              ctx.showUsage("detail");
+              ctx.askReset({ profile, offerId: offer.id });
+            }}"
+          >Use a reset…</button>
         `
         : nothing}
     </div>

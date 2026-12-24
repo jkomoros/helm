@@ -646,6 +646,10 @@ export class HelmApp extends LitElement {
   #burnAnswered = new Map<string, "dismissed" | "throttled">();
   /** Accounts whose resume queue is open in the Usage panel. */
   #openQueues = new Set<string>();
+  /** The reset whose confirm step is open, with its attempt's key. */
+  #confirmingReset:
+    | { profile: string; offerId: string | null; key: string }
+    | null = null;
   /** The user's edits of drafts to send, by their card's key. */
   #sendEdits = new Map<string, string>();
   /** Drafts to send the user opened whole, by their card's key. */
@@ -1576,6 +1580,14 @@ export class HelmApp extends LitElement {
           );
           if (paused.length > 0) provider.pausedProfiles = paused;
           else delete provider.pausedProfiles;
+        }
+        break;
+      case "resets":
+        if (this.#description) {
+          const resets = { ...this.#description.resets };
+          if (message.resets) resets[message.profile] = message.resets;
+          else delete resets[message.profile];
+          this.#description.resets = resets;
         }
         break;
       case "login":
@@ -7166,7 +7178,21 @@ export class HelmApp extends LitElement {
       usageLevel: this.#usage.level,
       showingReserve: this.#showingReserve.has("usage"),
       openQueues: this.#openQueues,
+      confirmingReset: this.#confirmingReset,
       busy: this.#busy,
+      resets: (profile) => this.#description?.resets?.[profile] ?? null,
+      askReset: (ask) => {
+        // One key for each time the confirm step opens: a second click on
+        // it, or a retry, is the same attempt to the provider.
+        this.#confirmingReset = ask && { ...ask, key: crypto.randomUUID() };
+        this.requestUpdate();
+      },
+      useReset: () => void this.#useReset(),
+      resumeAll: (profile) =>
+        void this.#command(
+          { kind: "resume-limit-queue", profile },
+          `resume-all:${profile}`,
+        ),
       login: this.#login,
       isReserve: (profile) => this.#isReserve(profile),
       isPaused: (profile) => this.#isPaused(profile),
@@ -7221,6 +7247,42 @@ export class HelmApp extends LitElement {
     this.#rail.open(run.rootId);
     this.#revealInRail(run.rootId, null);
     location.hash = `#/s/${run.rootId}`;
+  }
+
+  /** Spends the reset the user just confirmed, and says what came of it. */
+  async #useReset(): Promise<void> {
+    const ask = this.#confirmingReset;
+    if (!ask) return;
+    const receipt = await this.#command(
+      {
+        kind: "use-reset",
+        profile: ask.profile,
+        offerId: ask.offerId,
+        key: ask.key,
+      },
+      `reset:${ask.profile}`,
+    );
+    if (this.#confirmingReset === ask) this.#confirmingReset = null;
+    this.requestUpdate();
+    if (receipt.status !== "succeeded") return;
+    const result = receipt.result as
+      | { outcome?: string; resumed?: number }
+      | undefined;
+    const name = this.#profileName(ask.profile);
+    if (result?.outcome === "reset") {
+      const resumed = result.resumed ?? 0;
+      this.#note(
+        `Reset used on ${name}.${
+          resumed > 0
+            ? ` ${resumed} paused session${resumed === 1 ? "" : "s"} resuming.`
+            : ""
+        }`,
+      );
+    } else if (result?.outcome === "nothingToReset") {
+      this.#note(`${name} had nothing to reset: the reset was not used.`);
+    } else {
+      this.#note(`That reset on ${name} was already gone.`);
+    }
   }
 
   /** Asks the provider again about a profile: its login, and its limits. */

@@ -68,6 +68,11 @@ time (`src/host/resume-queue.ts`, `limitGate` in the wait watch):
   and **Don't resume** act at once, as before. A pause held past its deadline (a
   day after the reset) asks the user, as any wait.
 
+**Resume all now**, over an account's open queue, is the user's word that its
+limits are refilled (a reset used in the provider's own CLI): its pauses fall
+due now, through the same gate. A reset helm spends itself does the same
+(docs/limit-resets.md).
+
 ### The queue under Usage
 
 Under each account's usage, while sessions are paused there, a muted line reads

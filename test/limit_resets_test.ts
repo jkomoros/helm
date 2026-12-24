@@ -12,7 +12,18 @@ import {
   parseClaudeResets,
   parseCodexResets,
 } from "../src/host/resets.ts";
-import type { HostNotification } from "../src/host/types.ts";
+import type {
+  HostNotification,
+  ProfileLimit,
+  ProfileResets,
+} from "../src/host/types.ts";
+import {
+  resetCommand,
+  resetConfirmLines,
+  resetOfferLine,
+  resetsBadge,
+  resetSpendLine,
+} from "../src/shared/usage.ts";
 import { codexEvents } from "./fake-driver.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";
 
@@ -379,4 +390,91 @@ Deno.test("Resume all now: the user's word lets an account's paused sessions go"
   );
   assertEquals(woke.length, 1);
   await r.host.stop();
+});
+
+// The page
+
+Deno.test("the row's mark, the offer's line and the confirm step's words", () => {
+  const resets: ProfileResets = {
+    available: 3,
+    spendable: true,
+    offers: [
+      {
+        id: "a",
+        label: "Full reset",
+        description: null,
+        count: 1,
+        expiresAt: new Date(NOW + 5 * HOUR).toISOString(),
+      },
+      {
+        id: "b",
+        label: "weekly",
+        description: null,
+        count: 2,
+        // Noon UTC, so the day reads the same in most time zones.
+        expiresAt: new Date(NOW + (21 * 24 + 12) * HOUR).toISOString(),
+        blocked: "not plan manager",
+      },
+    ],
+  };
+  const badge = resetsBadge(resets, NOW)!;
+  assertEquals(badge.text, "↺3");
+  // One expires within three days.
+  assertEquals(badge.soon, true);
+  assertStringIncludes(badge.title, "Full reset · expires in 5h");
+  assertEquals(resetsBadge({ ...resets, available: 0, offers: [] }, NOW), null);
+  assertEquals(resetsBadge(null, NOW), null);
+  assertEquals(
+    resetOfferLine(resets.offers[1], NOW),
+    "weekly ×2 · expires Jan 22 · can't be used: not plan manager",
+  );
+  const limit = (over: Partial<ProfileLimit>): ProfileLimit => ({
+    profile: "p",
+    window: "seven_day",
+    status: "allowed",
+    utilization: 0.34,
+    resetsAt: (NOW + 60 * HOUR) / 1000,
+    updatedAt: new Date(NOW).toISOString(),
+    ...over,
+  });
+  // Not at a limit: say so. At one: how long the reset would save.
+  const idle = resetConfirmLines(resets.offers[0], resets, [limit({})], NOW);
+  assertStringIncludes(idle[0], "not at a limit now");
+  assertStringIncludes(idle[1], "34% used");
+  assertStringIncludes(idle[2], "2 left after this");
+  const blocked = resetConfirmLines(
+    resets.offers[0],
+    { available: 1 },
+    [limit({
+      status: "rejected",
+      utilization: 1,
+      resetsAt: (NOW + 40 * 60_000) / 1000,
+    })],
+    NOW,
+  );
+  assertStringIncludes(blocked[0], "lifts by itself in 40m");
+  assertStringIncludes(blocked[2], "the last one");
+});
+
+Deno.test("where helm cannot spend one, the provider's own command; and what a spend came to", () => {
+  assertEquals(resetCommand("claude", "~/.claude-work"), {
+    command: "CLAUDE_CONFIG_DIR=~/.claude-work claude",
+    then: "then type /limit-reset",
+  });
+  assertEquals(resetCommand("claude", "~/.claude")?.command, "claude");
+  assertEquals(resetCommand("antigravity", "~/.gemini")?.command, "agy");
+  assertEquals(resetCommand("codex", "~/.codex"), null);
+  const at = new Date(NOW - 5 * 60_000).toISOString();
+  assertEquals(
+    resetSpendLine({ at, outcome: "reset", label: "Full reset" }, NOW),
+    "Full reset used 5m ago: limits refilled.",
+  );
+  assertStringIncludes(
+    resetSpendLine({ at, outcome: "nothingToReset", label: null }, NOW),
+    "was not used 5m ago: nothing to reset",
+  );
+  assertStringIncludes(
+    resetSpendLine({ at, outcome: "unknown", label: null }, NOW),
+    "did not answer",
+  );
 });

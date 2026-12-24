@@ -67,8 +67,14 @@ timeout it is told the child was cut off and will resume. **Don't resume**
 reports the cut-off turn as it ended. Past the cap, the error is reported as any
 failed turn.
 
+Nor is the error the session's answer to the user's message: like a turn end of
+no turn (#266), it neither answers nor drops it, and the resumed turn answers.
+
 ## On the page
 
 The row reads "Cut off by the network · resumes ~12:02p if it's back", or "·
 resuming when it's back" while the machine has no network. The overview's
 section says the same, with Resume now and Don't resume.
+
+`scripts/network-stop-check.ts` shows it in a headless Chrome on the fake
+driver.

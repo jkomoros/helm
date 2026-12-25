@@ -207,7 +207,7 @@ Deno.test("a command is sent again under its id after the socket drops", async (
   }
 });
 
-Deno.test("an unanswered command pings, and a silent socket is replaced", async () => {
+Deno.test("an unanswered command pings, and a dead socket is replaced by one that opens", async () => {
   const { world, connection, statuses } = await started();
   try {
     last().open();
@@ -216,11 +216,80 @@ Deno.test("an unanswered command pings, and a silent socket is replaced", async 
     world.advance(ANSWER_MS);
     assertEquals(zombie.sent.at(-1), { type: "ping" });
     world.advance(PROBE_MS);
-    assertEquals(statuses.at(-1), false);
-    world.advance(0);
+    // Silent, but not given up yet: a second socket is tried beside it.
+    assertEquals(statuses.at(-1), true);
     const fresh = last();
     assertEquals(fresh === zombie, false);
     fresh.open();
+    // helm took the new one: the old was dead.
+    assertEquals(zombie.readyState, FakeSocket.CLOSED);
+    assertEquals(statuses.slice(-2), [false, true]);
+    assertEquals(fresh.commands.length, 1);
+    // The old socket is no longer heard.
+    zombie.hear({ type: "pong" });
+    assertEquals(statuses.at(-1), true);
+    assertEquals(last(), fresh);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a helm that is only slow keeps its socket: the page is never shown as cut off", async () => {
+  const { world, connection, statuses } = await started();
+  try {
+    last().open();
+    const socket = last();
+    const sent = connection.command(
+      { kind: "interrupt", sessionId: "s" },
+      "c1",
+    );
+    world.advance(ANSWER_MS + PROBE_MS);
+    const trial = last();
+    assertEquals(trial === socket, false);
+    const before = statuses.length;
+    // helm answers at last, on the socket it had all along.
+    socket.hear({ type: "pong" });
+    assertEquals(trial.readyState, FakeSocket.CLOSED);
+    socket.hear({
+      type: "receipt",
+      receipt: {
+        commandId: "c1",
+        sessionId: "s",
+        status: "succeeded",
+        updatedAt: "",
+      } as Receipt,
+    });
+    assertEquals((await sent).status, "succeeded");
+    world.advance(PROBE_MS * 3);
+    // No drop, no second sending, and the trial opening late changes nothing.
+    trial.open();
+    assertEquals(statuses.length, before);
+    assertEquals(socket.commands.length, 1);
+    assertEquals(trial.commands.length, 0);
+    assertEquals(FakeSocket.all.length, 2);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("when neither the silent socket nor a new one answers, the page reconnects", async () => {
+  const { world, connection, statuses } = await started();
+  try {
+    last().open();
+    const socket = last();
+    connection.command({ kind: "interrupt", sessionId: "s" }, "c1");
+    world.advance(ANSWER_MS + PROBE_MS);
+    const trial = last();
+    assertEquals(statuses.at(-1), true);
+    world.advance(PROBE_MS);
+    assertEquals(statuses.at(-1), false);
+    assertEquals(socket.readyState, FakeSocket.CLOSED);
+    assertEquals(trial.readyState, FakeSocket.CLOSED);
+    world.advance(0);
+    const fresh = last();
+    assertEquals(fresh === trial, false);
+    fresh.open();
+    assertEquals(statuses.at(-1), true);
     assertEquals(fresh.commands.length, 1);
   } finally {
     world.restore();

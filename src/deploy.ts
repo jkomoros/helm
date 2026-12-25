@@ -85,8 +85,17 @@ export interface DeployerOptions {
   supervised: boolean;
   /** Restart without asking. A human can still put one update off. */
   automatic?: boolean;
-  /** The commit the checkout is at now. */
+  /**
+   * The commit the checkout is at. Asked on every session's notification, so
+   * it must cost nothing: main.ts gives what a watch of the checkout last
+   * read (`headWatch`), not a `git` run for each asking.
+   */
   head: () => string | null;
+  /**
+   * The same, read from the checkout now, whatever it costs: asked once,
+   * just before a restart from the checkout. Left out, `head`.
+   */
+  headNow?: () => string | null;
   /**
    * helm's checkout. With no orchestrator, a failed commit's Fix it starts a
    * session in a worktree of it.
@@ -112,7 +121,7 @@ export interface DeployerOptions {
    * another branch), said plainly, or null. A checkout that has any is not
    * tried: what would start is not what was landed. Not asked with `deploys`.
    */
-  dirty?: () => string | null;
+  dirty?: () => string | null | Promise<string | null>;
   restart: (commit: string) => void;
   /**
    * Restarts onto the code that runs now, nothing new: the user's Restart
@@ -205,6 +214,15 @@ export class Deployer {
   #whenIdle = false;
   /** Each session's status as last heard, to react only to a change. */
   #statuses = new Map<string, string>();
+  /**
+   * Every session as last heard, once first asked for (`#all`). Kept from
+   * the notifications, as a page keeps its list, because what an update
+   * waits on is worked out on every one of them: asking the host for its
+   * whole list each time, several times over, held the event loop for
+   * seconds per notification on a helm of hundreds of sessions
+   * (docs/perf.md, 2026-12-25).
+   */
+  #sessions: Map<string, SessionRecord> | null = null;
   /** The restart has begun: the last thing the pages are told. */
   #restarting = false;
   #published = "null";
@@ -256,6 +274,7 @@ export class Deployer {
       }
       if (notification.type !== "session") return;
       const { id, status } = notification.session;
+      this.#sessions?.set(id, notification.session);
       const changed = this.#statuses.get(id) !== status;
       this.#statuses.set(id, status);
       // The count of sessions mid-turn, which an update waits on or names.
@@ -608,8 +627,16 @@ export class Deployer {
     for (const listener of this.#listeners) listener();
   }
 
+  /** Every session, from what the host listed once and has said since. */
+  #all(): SessionRecord[] {
+    this.#sessions ??= new Map(
+      this.#options.host.listSessions().map((session) => [session.id, session]),
+    );
+    return [...this.#sessions.values()];
+  }
+
   #orchestrator(): SessionRecord | undefined {
-    return this.#options.host.listSessions().find((session) =>
+    return this.#all().find((session) =>
       session.role === "orchestrator" && !session.archived
     );
   }
@@ -626,7 +653,7 @@ export class Deployer {
    */
   #midTurn(): Record<string, number> {
     const counts: Record<string, number> = {};
-    for (const session of this.#options.host.listSessions()) {
+    for (const session of this.#all()) {
       if (session.archived) continue;
       if (session.status !== "working" && session.status !== "listening") {
         continue;
@@ -642,7 +669,7 @@ export class Deployer {
     UpdateStatus,
     "draining" | "drainingIds" | "drainingSince"
   > {
-    const running = this.#options.host.listSessions()
+    const running = this.#all()
       .filter((session) =>
         !session.archived &&
         (session.status === "working" || session.status === "listening") &&
@@ -693,7 +720,7 @@ export class Deployer {
     // A sub-agent is the provider's own, or a session the orchestrator
     // started over the bus.
     // Any generation of them: a child's child lands code too.
-    const all = this.#options.host.listSessions();
+    const all = this.#all();
     const below = new Set([orchestrator.id]);
     for (let grew = true; grew;) {
       grew = false;
@@ -784,7 +811,7 @@ export class Deployer {
 
   /** Restarts onto what passed, if it is agreed to and nothing holds it. */
   #restartIfReady(): void {
-    const { supervised, head, deploys, restart } = this.#options;
+    const { supervised, head, headNow, deploys, restart } = this.#options;
     const ready = this.#ready;
     if (this.#stopped || !ready || !supervised || !this.#approved) return;
     // From the checkout, what would start is whatever it has now.
@@ -796,6 +823,9 @@ export class Deployer {
       !this.#now && this.#whenIdle &&
       Object.keys(this.#midTurn()).length > 0
     ) return;
+    // `head` is what was last read of the checkout; nothing unchecked may
+    // start, so it is read again now that all else says go.
+    if (!deploys && headNow && headNow() !== ready.commit) return;
     this.#note(`Restarting onto ${ready.commit.slice(0, 7)}`);
     // The pages hear it before their sockets close, and say so until they
     // reload onto the new code.
@@ -822,7 +852,9 @@ export class Deployer {
     if (!deploys) this.#ready = null;
     this.#checking = null;
     this.#refused = null;
-    const dirt = deploys ? null : this.#options.dirty?.() ?? null;
+    const dirt = deploys ? null : await this.#options.dirty?.() ?? null;
+    // The look at the checkout takes a moment, in which it may have moved.
+    if (!deploys && this.#moved(commit)) return false;
     if (dirt !== null) {
       this.#refused = { commit, problem: dirt, dirty: true };
       this.#approved = automatic ?? false;

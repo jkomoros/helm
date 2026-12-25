@@ -42,10 +42,11 @@ import { Upstream, type UpstreamStatus } from "./src/upstream.ts";
 import { readPower, readScreenLocked } from "./src/host/power.ts";
 import { caffeinate } from "./src/host/keep-awake.ts";
 import { runPs } from "./src/host/load.ts";
+import { watchLoop } from "./src/host/loop-watch.ts";
 import { Store } from "./src/host/store.ts";
 import { Enrolment } from "./src/machines/enrolment.ts";
 import { Machines } from "./src/machines/machines.ts";
-import { headCommit, resolveVersion } from "./src/version.ts";
+import { headCommit, headWatch, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
 import { predatesConfinement, TokenStore } from "./src/web/tokens.ts";
 import {
@@ -73,7 +74,15 @@ const version = resolveVersion(running);
 // launchd starts the deploy directory's `current`, not the checkout
 // (scripts/launchd.sh). Then an update restarts onto exactly what passed.
 const deploys = Deno.env.get("HELM_START") === "deploy";
+// The checkout's commit, kept to hand: it is asked for on every session's
+// notification, and running git for each asking stopped everything else
+// (`headWatch`). Read again when the checkout moves, and on a timer behind
+// that in case the watch missed it.
+const head = headWatch(projectDir);
 
+// Whatever holds the event loop holds every page: the log says when, and
+// what, if it is known (`loop-watch.ts`).
+const unwatchLoop = watchLoop();
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
 const enrolment = new Enrolment(config.dataDir);
@@ -152,7 +161,7 @@ const host = new AgentHost({
   liveCommit: (): string | null => live.deployer?.liveCommit() ?? null,
   liveOffer: () => live.deployer?.status() ?? null,
   updateStatus: () => live.deployer?.status() ?? null,
-  checkoutHead: () => headCommit(projectDir),
+  checkoutHead: head.commit,
   // Each provider's binary, looked at for a version too old or updated
   // under helm; its own update command run on the user's tap.
   cli: cliPort({
@@ -190,9 +199,15 @@ const host = new AgentHost({
 await host.start();
 // What is out of place in this checkout is looked for now and then, and
 // whenever its commit moves; the pages are told when that changes.
-host.inspectCheckout();
+// Neither holds the event loop while git runs.
+host.lookAtCheckout();
 const checkoutTimer = setInterval(
-  () => host.inspectCheckout(),
+  async () => {
+    const before = head.commit();
+    // A move the watch missed is still acted on.
+    if (await head.refresh() !== before) live.deployer?.consider();
+    host.lookAtCheckout();
+  },
   CHECKOUT_INTERVAL_MS,
 );
 
@@ -209,11 +224,12 @@ const deployer: Deployer = new Deployer({
   supervised: isSupervised(),
   automatic: config.updateAutomatically,
   deploys,
-  head: () => headCommit(projectDir),
+  head: head.commit,
+  headNow: () => headCommit(projectDir),
   changes: (from, to) => commitSubjects(projectDir, from, to),
   checkout: projectDir,
-  dirty: () => {
-    const checkout = host.inspectCheckout();
+  dirty: async () => {
+    const checkout = await host.lookAtCheckout();
     return checkout && describeCheckout(checkout);
   },
   preflight: async (commit, signal) =>
@@ -261,8 +277,9 @@ const deployer: Deployer = new Deployer({
 });
 live.deployer = deployer;
 // A trial start of a newer version has no business looking for one itself.
-const unwatch = trial ? () => {} : watchHead(projectDir, () => {
-  host.inspectCheckout();
+const unwatch = trial ? () => {} : watchHead(projectDir, async () => {
+  await head.refresh();
+  host.lookAtCheckout();
   deployer.consider();
 });
 // A change to the config is offered as a restart, never reloaded in place.
@@ -274,7 +291,7 @@ const unwatchConfig = trial ? () => {} : watchConfig(
 );
 // A fast-forward moves the checkout, which `watchHead` hears; what it found
 // out about origin goes to the checkout's banner.
-upstream?.subscribe(() => host.inspectCheckout());
+upstream?.subscribe(() => void host.lookAtCheckout());
 const stopUpstream = upstream?.start(config.upstreamCheckSeconds * 1000) ??
   (() => {});
 
@@ -334,6 +351,7 @@ async function stop() {
   unwatchConfig();
   stopUpstream();
   unwatchPage();
+  unwatchLoop();
   clearInterval(checkoutTimer);
   await deployer.stop();
   machines.close();

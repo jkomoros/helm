@@ -16,7 +16,7 @@ import {
 } from "../src/host/spare-run.ts";
 import { FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
-import { settle } from "./bus-rig.ts";
+import { settle, until } from "./bus-rig.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-16T15:00:00Z");
@@ -533,8 +533,14 @@ Deno.test("with the switch on, helm starts a run by itself, as helm", async () =
     const on = await h.execute({ kind: "set-spare-auto", on: true });
     assertEquals(on.status, "succeeded", JSON.stringify(on));
     assertEquals(h.host.describe().spareAuto, true);
+    // A run has begun once its session is there: its worktree takes git a
+    // moment to make.
+    const begun = () =>
+      h.host.describe().spareRuns.filter((run) =>
+        h.host.listSessions().some((session) => session.id === run.rootId)
+      ).length;
     h.host.checkSpareRuns();
-    await settle();
+    await until(() => begun() === 1);
     const [started] = h.host.describe().spareRuns;
     // Both accounts have room in the fixture; either is a fair pick.
     assert(["~/.claude-a", "~/.claude-b"].includes(started.profile));
@@ -542,7 +548,7 @@ Deno.test("with the switch on, helm starts a run by itself, as helm", async () =
     // One run per account: the next look takes the other spare account,
     // and the one after starts nothing more while both go.
     h.host.checkSpareRuns();
-    await settle();
+    await until(() => begun() === 2);
     assertEquals(
       new Set(h.host.describe().spareRuns.map((run) => run.profile)).size,
       2,

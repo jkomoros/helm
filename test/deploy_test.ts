@@ -58,6 +58,8 @@ async function rig(
   await host.start();
   const state = {
     head: OLD,
+    /** What git says of the checkout now, when `head` is behind it. */
+    headNow: null as string | null,
     restarts: 0,
     restartedOnto: null as string | null,
     signals: [] as AbortSignal[],
@@ -84,6 +86,7 @@ async function rig(
       return ["Bigger buttons"];
     },
     head: () => state.head,
+    headNow: () => state.headNow ?? state.head,
     checkout: cwd,
     // As main.ts has it.
     drain: (on) => host.setDraining(on),
@@ -1137,5 +1140,73 @@ Deno.test("restartForConfig restarts once idle without waiting for the watch", a
   assertEquals(state.relaunches, 0);
   await endTurn();
   assertEquals(state.relaunches, 1);
+  await stop();
+});
+
+// On a helm of hundreds of sessions the host's whole list takes a fifth of a
+// second to put together. The updater asked for it several times on every
+// notification of a child's while an update waited, which held the event
+// loop for seconds and dropped the pages (docs/perf.md, 2026-12-25).
+Deno.test("a waiting update costs no listing of sessions per notification", async () => {
+  const { host, driver, deployer, state, id, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  const child = (await host.execute({
+    id: "c",
+    kind: "start",
+    issuedBy: "local",
+    cwd: elsewhere,
+    prompt: "other work",
+    trustDirectory: true,
+  })).sessionId!;
+  state.head = NEW;
+  await endTurn();
+  deployer.approve(NEW, true, false, true);
+  await settle();
+  assertEquals(deployer.status()!.midTurn, { claude: 1 });
+  const list = host.listSessions.bind(host);
+  let lists = 0;
+  host.listSessions = (...args) => {
+    lists++;
+    return list(...args);
+  };
+  // The orchestrator and another session at work: each call moves a row.
+  for (let i = 0; i < 20; i++) {
+    for (const session of [id, child]) {
+      driver.emit(
+        session,
+        claudeEvents.call(`step ${i}`, {
+          input: 1000 + i,
+          cacheRead: i,
+          cacheWrite: 0,
+        }),
+      );
+    }
+    await settle();
+  }
+  deployer.consider();
+  await settle();
+  assertEquals(lists, 0);
+  // What it kept from the notifications is still right.
+  assertEquals(state.restarts, 0);
+  await endTurn();
+  await endTurn(child);
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("from the checkout, a restart reads the commit afresh, whatever was last read", async () => {
+  const { deployer, state, endTurn, stop } = await rig({ automatic: false });
+  state.head = NEW;
+  await endTurn();
+  // The checkout moved on, and the watch of it has not said so yet.
+  state.headNow = "cccccccccccc";
+  deployer.approve(NEW, true, true);
+  await settle();
+  assertEquals(state.restarts, 0);
+  state.headNow = null;
+  deployer.consider();
+  await settle();
+  assertEquals(state.restarts, 1);
   await stop();
 });

@@ -7,13 +7,17 @@
  * update's trial start (`preflightCheckout` in `deploy.ts`) froze helm, pages
  * and all, for as long as the copy took (docs/perf.md, 2026-12-25).
  *
- * Here a worker opens the file read-only and writes the copy with
- * `VACUUM INTO`: one read transaction, so the copy is of a single moment
- * however much helm writes meanwhile, and it never starts over as a backup
- * does when another connection writes.
+ * Here a worker opens the file read-only and backs it up from there, in one
+ * step: one read transaction, so the copy is of a single moment however much
+ * helm writes meanwhile. In steps it would start over each time helm wrote,
+ * and never end on a busy helm. (`VACUUM INTO` would do as well, but attaches
+ * a database, which Deno refuses without every permission.)
  */
 
-import { DatabaseSync } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
+
+/** More pages than a database has: the whole of it in one step. */
+const ALL_PAGES = 2 ** 31 - 1;
 
 interface Ask {
   from: string;
@@ -46,13 +50,13 @@ const scope = globalThis as unknown as {
   postMessage(message: { error?: string }): void;
 };
 if (typeof scope.WorkerGlobalScope !== "undefined") {
-  scope.onmessage = ({ data }) => {
+  scope.onmessage = async ({ data }) => {
     try {
       const db = new DatabaseSync(data.from, { readOnly: true });
       try {
         // Waits out a writer's checkpoint rather than failing on it.
         db.exec("PRAGMA busy_timeout = 10000");
-        db.prepare("VACUUM INTO ?").run(data.to);
+        await backup(db, data.to, { rate: ALL_PAGES });
       } finally {
         db.close();
       }

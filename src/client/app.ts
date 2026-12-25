@@ -89,6 +89,14 @@ import {
   type ShortcutId,
   step,
 } from "./shortcuts.ts";
+import {
+  type History,
+  HISTORY_KEY,
+  parseHistory,
+  stepHistory,
+  storeHistory,
+  visit,
+} from "./session-history.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { patchOverview } from "../web/overview-diff.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
@@ -558,6 +566,8 @@ export class HelmApp extends LitElement {
   #compact = matchMedia("(max-width: 760px)");
   #limits: ProfileLimit[] = [];
   #currentId: string | null = null;
+  /** The sessions this tab has viewed, for `[` and `]`. */
+  #history: History = parseHistory(tabStorage()?.getItem(HISTORY_KEY) ?? null);
   #transcript: Transcript | null = null;
   #loadingOlder = false;
   /** The sub-agent open over the session, as the address names it. */
@@ -1760,6 +1770,7 @@ export class HelmApp extends LitElement {
       this.#transcript = null;
       this.#renaming = false;
       if (id) {
+        this.#keepHistory(visit(this.#history, id));
         this.#showNew = false;
         this.#focusComposer = !quiet;
         this.#follow();
@@ -2167,6 +2178,33 @@ export class HelmApp extends LitElement {
     ].filter((id) => this.#sessions.has(id));
   }
 
+  #keepHistory(history: History): void {
+    if (history === this.#history) return;
+    this.#history = history;
+    try {
+      tabStorage()?.setItem(HISTORY_KEY, storeHistory(history));
+    } catch {
+      // A full or refused store: the trail lasts until a reload.
+    }
+  }
+
+  /** `[` and `]`: the session viewed before (or after) the open one. */
+  #walkHistory(forward: boolean): void {
+    const found = stepHistory(this.#history, forward, (id) => {
+      const session = this.#sessions.get(id);
+      return session !== undefined && !session.archived;
+    }, this.#currentId);
+    if (!found) {
+      return this.#note(
+        forward ? "Nothing further forward." : "Nothing further back.",
+      );
+    }
+    this.#keepHistory(found.history);
+    this.#openByKey(found.id);
+    const title = this.#sessions.get(found.id)?.title || "Untitled";
+    this.#note(`${forward ? "Forward" : "Back"} to ${title}`);
+  }
+
   /** Opens a session from a shortcut, leaving the keys to the page. */
   #openByKey(id: string | null): void {
     if (id === null) return;
@@ -2347,6 +2385,14 @@ export class HelmApp extends LitElement {
         if (next) this.#openByKey(next);
         else this.#note(caughtUpNote(queue, this.#currentId));
       },
+    },
+    "history-back": {
+      enabled: () => true,
+      run: () => this.#walkHistory(false),
+    },
+    "history-forward": {
+      enabled: () => true,
+      run: () => this.#walkHistory(true),
     },
     "open-row": {
       enabled: () =>

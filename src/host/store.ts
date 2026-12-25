@@ -7,6 +7,7 @@
 import { basename } from "node:path";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
+import { copyDatabase } from "./store-copy.ts";
 import {
   backup,
   DatabaseSync,
@@ -729,6 +730,7 @@ function nativeField(native: unknown, key: string): string | null {
 
 export class Store {
   #db: DatabaseSync;
+  #path: string;
   #now: () => Date;
   #statements = new Map<string, StatementSync>();
   #folds: Folds<FoldLog>;
@@ -738,6 +740,7 @@ export class Store {
     now: () => Date = () => new Date(),
     options?: { checkFolds?: boolean },
   ) {
+    this.#path = path;
     this.#db = new DatabaseSync(path);
     this.#now = now;
     this.#folds = new Folds(this.#foldLog(), STORE_FOLDS, {
@@ -1004,7 +1007,11 @@ export class Store {
 
   /** Writes a consistent copy of the whole database to a new file. */
   async copyTo(path: string): Promise<void> {
-    await backup(this.#db, path);
+    // A file is copied on a thread of its own: `backup` would hold the event
+    // loop for the whole copy (`store-copy.ts`). A store in memory has no
+    // file to open from there, and is small.
+    if (this.#path === ":memory:") await backup(this.#db, path);
+    else await copyDatabase(this.#path, path);
   }
 
   #timestamp(): string {

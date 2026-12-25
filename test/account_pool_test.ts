@@ -8,7 +8,6 @@ function makePool(options: {
   profiles?: string[];
   defaultProfile?: string;
   reserveProfiles?: string[];
-  targeted?: Set<string>;
   now?: () => number;
   active?: () => Record<string, number>;
 } = {}) {
@@ -29,7 +28,6 @@ function makePool(options: {
       notify: (n) => notifications.push(n),
       isStopped: () => false,
       spendsCredits: () => false,
-      targetedProfiles: () => options.targeted ?? new Set(),
       ...(options.active ? { activeByProfile: options.active } : {}),
     },
     {
@@ -85,9 +83,8 @@ Deno.test("AccountPool chooses the everyday profile with most headroom and skips
   store.close();
 });
 
-Deno.test("AccountPool records Claude limits, updates login state, and respects targeted profiles", () => {
-  const targeted = new Set<string>(["~/.claude-b"]);
-  const { store, pool, notifications } = makePool({ targeted });
+Deno.test("AccountPool records Claude limits and updates login state", () => {
+  const { store, pool, notifications } = makePool();
   pool.setSignedIn("~/.claude-a", false);
   assertEquals(pool.isSignedOut("~/.claude-a"), true);
 
@@ -103,7 +100,7 @@ Deno.test("AccountPool records Claude limits, updates login state, and respects 
   assertEquals(pool.isSignedOut("~/.claude-a"), false);
   assertEquals(notifications.some((n) => n.type === "limits"), true);
 
-  // Even if b has lower utilization, a team targeting b steers new work to a.
+  // b, the less used, takes new work.
   store.writeLimit({
     profile: "~/.claude-b",
     window: "seven_day",
@@ -111,7 +108,7 @@ Deno.test("AccountPool records Claude limits, updates login state, and respects 
     utilization: 0.1,
     resetsAt: Math.floor(Date.parse("2026-12-25T12:00:00Z") / 1000),
   });
-  assertEquals(pool.startProfile("claude"), "~/.claude-a");
+  assertEquals(pool.startProfile("claude"), "~/.claude-b");
   store.close();
 });
 
@@ -124,12 +121,10 @@ Deno.test("new sessions go first to the account whose spare quota is about to go
   let clock = start;
   const active: Record<string, number> = {};
   const profiles = ["~/.claude-a", "~/.claude-b", "~/.claude-c", "~/.claude-d"];
-  const targeted = new Set<string>();
   const { store, pool } = makePool({
     profiles,
     now: () => clock,
     active: () => active,
-    targeted,
   });
   const NOW = start + 6 * HOUR;
   const weeks: Record<string, { used: number; resetsIn: number }> = {
@@ -174,14 +169,5 @@ Deno.test("new sessions go first to the account whose spare quota is about to go
   assertEquals(onC >= 4, true);
   assertEquals(onC < picks.length, true);
 
-  // A spare run pacing itself on c does not keep ordinary starts off it
-  // while its spare can carry more than the run's own members.
-  for (const profile of profiles) delete active[profile];
-  targeted.add("~/.claude-c");
-  active["~/.claude-c"] = 2;
-  assertEquals(pool.startProfile("claude"), "~/.claude-c");
-  // Filled, it is placed on last again.
-  active["~/.claude-c"] = 20;
-  assertEquals(pool.startProfile("claude") === "~/.claude-c", false);
   store.close();
 });

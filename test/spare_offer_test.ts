@@ -436,14 +436,15 @@ Deno.test("Start these starts exactly the ticked dreams, pinned to the account, 
         ?.profile,
       "~/.claude-b",
     );
-    // Ordinary new work keeps off the account the team is pacing on, even
-    // when it is the least used.
+    // Ordinary new work takes no notice of the team: it goes first to the
+    // account whose spare is about to go unused, the one the team paces on,
+    // over a less used one that resets days later.
     h.store.writeLimit({
       profile: "~/.claude-a",
       window: "seven_day",
       status: "allowed",
-      utilization: 0.7,
-      resetsAt: (NOW + 3.5 * HOUR) / 1000,
+      utilization: 0.3,
+      resetsAt: (NOW + 5 * 24 * HOUR) / 1000,
     });
     const ordinary = await h.execute({
       kind: "start",
@@ -451,7 +452,7 @@ Deno.test("Start these starts exactly the ticked dreams, pinned to the account, 
       prompt: "something else",
       worktree: "other",
     });
-    assertEquals(h.session(ordinary.sessionId!).profile, "~/.claude-a");
+    assertEquals(h.session(ordinary.sessionId!).profile, "~/.claude-b");
 
     // At the cutoff the bonus member is held and its dream goes back; the
     // keep-going one is unpinned and carries on.
@@ -531,6 +532,107 @@ Deno.test("a team ahead of its quota target starts nothing from its queue, and i
     await settle();
     assertEquals(members().length, working, "nothing more started");
     assertEquals(team().target?.told, "ahead");
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("ordinary work gets a spare account first; the spare-quota run there yields", async () => {
+  const h = await offerHost();
+  try {
+    for (const title of ["Tidy one", "Tidy two"]) {
+      await h.execute({
+        kind: "save-dream",
+        fields: { title, repo: h.app.dir, risk: "safe", size: "S" },
+      });
+    }
+    // a, less used, resets days later: b's spare is the one about to go.
+    h.store.writeLimit({
+      profile: "~/.claude-a",
+      window: "seven_day",
+      status: "allowed",
+      utilization: 0.3,
+      resetsAt: (NOW + 5 * 24 * HOUR) / 1000,
+    });
+    const [offer] = h.offers();
+    const started = await h.execute({
+      kind: "spare-offer",
+      action: "start",
+      profile: offer.profile,
+      window: offer.window,
+      items: offer.picks.map((item) => ({ id: item.id })),
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    await settle();
+    const teamId = started.result!.teamId as string;
+    const team = () => h.host.describe().teams.find((t) => t.id === teamId)!;
+    const members = () =>
+      h.host.listSessions().filter((each) => each.teamId === teamId);
+    const running = members().length;
+    assert(running > 0 && team().queue.length > 0, "some wait in the queue");
+
+    // Ordinary starts all go to b, the run's own members notwithstanding:
+    // as many as b's spare can carry (one per 10%).
+    const profiles: string[] = [];
+    const ordinaryIds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const ordinary = await h.execute({
+        kind: "start",
+        cwd: h.app.dir,
+        prompt: `ordinary ${i}`,
+        worktree: `ordinary-${i}`,
+      });
+      assertEquals(ordinary.status, "succeeded", JSON.stringify(ordinary));
+      profiles.push(h.session(ordinary.sessionId!).profile);
+      ordinaryIds.push(ordinary.sessionId!);
+    }
+    await settle();
+    assertEquals(profiles, Array(4).fill("~/.claude-b"));
+
+    // The members finish; ordinary work now uses b's spare, so the run
+    // starts nothing more from its queue, and its members start no child.
+    const queued = team().queue.length;
+    h.clock.now = NOW + 5 * 60_000;
+    for (const member of members()) {
+      h.driver.emit(member.id, claudeEvents.result());
+    }
+    await settle();
+    h.host.checkTeams();
+    await settle();
+    assertEquals(members().length, running, "nothing more started");
+    assertEquals(team().queue.length, queued);
+    const spawned = await h.driver.tool(members()[0].id, "spawn_session", {
+      prompt: "help",
+      worktree: "help-1",
+    });
+    assertEquals(spawned.isError, true, spawned.text);
+    assertStringIncludes(spawned.text, "gives way");
+
+    // The spare spent, ordinary starts are not steered off b because the
+    // team still paces on it: b, the least used, takes the next one.
+    for (const id of ordinaryIds) h.driver.emit(id, claudeEvents.result());
+    await settle();
+    // Both near the top of a fresh week, nothing spare on either; b has
+    // the more room.
+    for (
+      const [profile, used] of [["~/.claude-a", 0.9], ["~/.claude-b", 0.85]]
+    ) {
+      h.store.writeLimit({
+        profile: profile as string,
+        window: "seven_day",
+        status: "allowed",
+        utilization: used as number,
+        resetsAt: (NOW + 6 * 24 * HOUR) / 1000,
+      });
+    }
+    const after = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: "after",
+      worktree: "after",
+    });
+    assertEquals(h.session(after.sessionId!).profile, "~/.claude-b");
   } finally {
     await h.host.stop();
     h.app.remove();

@@ -310,6 +310,18 @@ repository the provider has worked in before: a start in a new one needs the
 user's yes to the directory's hooks and settings, which an offer does not ask
 for.
 
+### Ordinary work comes first
+
+A spare-quota run never takes priority over ordinary work: sessions the user
+starts and agents' children. Ordinary placement ignores runs (README,
+placement): a run's sessions are not counted against an account's spare room,
+and an account a run paces on is not passed over. Where both want the same
+spare, the run yields: a team's queue starts members only as far as the spare
+carries more than the ordinary sessions there, and a run's pinned sessions are
+refused new children while it does not (`#roomLeftForSpare` in
+`src/policies/spare.ts`). The spare figure itself falls as ordinary work spends
+it, and at nothing spare the run ends (§5).
+
 ## 4. The automatic trigger
 
 The switch is "Spend spare quota by itself" on the Dreams page, kept in a

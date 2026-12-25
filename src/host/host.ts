@@ -1758,7 +1758,6 @@ export class AgentHost implements HostApi {
         notify: (notification) => this.#notify(notification),
         isStopped: () => this.#stopped,
         spendsCredits: (profile) => this.#spendsCredits(profile),
-        targetedProfiles: () => this.#spare?.targetedProfiles() ?? new Set(),
         activeByProfile: () => this.#activeByProfile(),
       },
       options.config,
@@ -4014,13 +4013,17 @@ export class AgentHost implements HostApi {
     return this.#pool.startProfile(provider, model);
   }
 
-  /** Active (`working`) non-claims session counts per profile across all workspaces. */
+  /**
+   * Active (`working`) non-claims session counts per profile across all
+   * workspaces, of ordinary work: a spare-quota run's sessions are left out,
+   * so a run never takes room from ordinary starts (docs/spare-quota.md).
+   */
   #activeByProfile(): Record<string, number> {
     const counts: Record<string, number> = {};
     for (const session of this.#store.listSessions()) {
       if (
         session.archived || session.role === "claims" ||
-        session.status !== "working"
+        session.status !== "working" || this.#spare?.isSpareWork(session.id)
       ) continue;
       counts[session.profile] = (counts[session.profile] ?? 0) + 1;
     }
@@ -9956,6 +9959,8 @@ export class AgentHost implements HostApi {
     }
     let profile: string;
     if (pin) {
+      const yields = this.#spare.spareYieldRefusal(parent.id);
+      if (yields) throw new BusError(yields);
       profile = pin.profile;
     } else {
       if (model) await this.#knowModels(provider);

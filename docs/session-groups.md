@@ -153,9 +153,13 @@ ping-ponging.
   properly (tests, a review), don't cut corners". Each member's brief says what
   the lines mean. (Not built: the same line in `helm_status`.) A member released
   at the reset (keep going) no longer hears it.
-- **Other work keeps off the account.** While a team targets an account,
-  `#startProfile` places other new sessions there last, so the user's ordinary
-  work does not crowd the team out, or read as the team running ahead.
+- **Ordinary work comes first.** (Revised 2026-12-25; it was "other work keeps
+  off the account".) A team targeting an account does not steer other new
+  sessions away from it, and its members are not counted against the room
+  ordinary starts see there. The team yields instead: its queue starts members
+  only while the account's spare (`spareRoom`) carries more than the ordinary
+  sessions working there (`SparePolicy`'s `#roomLeftForSpare`), and a run's
+  pinned sessions start no child while it does not.
 - **Not done:** helm does not raise or lower a member's effort or model. The
   drivers cannot all change it mid-session. The pace line asks the agent to do
   it, and the queue does the rest.

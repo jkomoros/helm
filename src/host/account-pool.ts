@@ -57,11 +57,10 @@ export interface AccountPoolPort {
   isStopped(): boolean;
   spendsCredits(profile: string): boolean;
   /**
-   * Accounts a team is currently pacing itself on: placed on last, unless
-   * one still has spare quota beyond what the team spends (`spareRoom`).
+   * Active (`working`) session counts per profile across all workspaces, of
+   * ordinary work only: a spare-quota run's own sessions are left out, so
+   * they never take room from ordinary starts (docs/spare-quota.md).
    */
-  targetedProfiles(): Set<string>;
-  /** Active (`working`) session counts per profile across all workspaces. */
   activeByProfile?(): Record<string, number>;
 }
 
@@ -179,32 +178,23 @@ export class AccountPool {
     provider: ProviderId,
     options: { model?: string | null; workspace?: string } = {},
   ): ProfilePlacementResult {
-    const targeted = this.#port.targetedProfiles();
+    // Ordinary starts take no notice of spare-quota runs: an account a run
+    // targets is as open to them as any other, and the run's own sessions
+    // are not in `activeByProfile`. Where the two meet, the run yields
+    // (`SparePolicy`'s pump).
     const all = this.profiles(provider);
-    const others = all.filter((profile) =>
-      !targeted.has(profile) && this.everyday(profile) &&
-      !this.#signedOut.has(profile) && this.blockedUntil(profile) === null
-    );
-    const usable = targeted.size > 0 && others.length > 0 ? others : all;
     // A model named goes to an account that offers it, where one does: a
     // profile whose models are not yet known may. Where none does, the pick
     // stands, and starting refuses with what is offered.
-    // Spreading away from targeted accounts gives way to that.
     const model = options.model;
     const offers = (profile: string) => {
       if (!model) return true;
       const models = this.#models.get(profile);
       return !models || offeredModel(models, model) !== undefined;
     };
-    const offering = [usable, others, all].map((each) => each.filter(offers))
-      .find((each) => each.length > 0);
-    const candidates = offering ?? usable;
+    const offering = all.filter(offers);
+    const candidates = offering.length > 0 ? offering : all;
     const limits = this.limits();
-    // Quota about to go unused is spent first, on a targeted account too:
-    // a spare run's own members count among those working there
-    // (`spareRoom`), so a start goes there only while its spare can carry
-    // more than they already spend.
-    const offeringAll = all.filter(offers);
     const activeByProfile = this.#port.activeByProfile?.();
     const minHeadroom = options.workspace
       ? this.workspacePolicy(options.workspace)?.reserveHeadroom
@@ -222,13 +212,7 @@ export class AccountPool {
       ...(activeByProfile ? { activeByProfile } : {}),
     };
     const floor = minHeadroom !== undefined ? { minHeadroom } : {};
-    const spare = chooseProfile(
-      offeringAll.length > 0 ? offeringAll : all,
-      limits,
-      (profile) => !this.everyday(profile),
-      { ...choiceOptions, ...floor },
-    );
-    if (spare?.reason === "spare") return { ok: true, profile: spare.profile };
+    // Quota about to go unused is spent first (`chooseProfile`'s `spare`).
     const picked = chooseProfile(
       candidates,
       limits,

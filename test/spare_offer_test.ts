@@ -538,7 +538,7 @@ Deno.test("a team ahead of its quota target starts nothing from its queue, and i
   }
 });
 
-Deno.test("ordinary work gets a spare account first; the spare-quota run there yields", async () => {
+Deno.test("ordinary work gets a spare account first; a team the user started keeps its own", async () => {
   const h = await offerHost();
   try {
     for (const title of ["Tidy one", "Tidy two"]) {
@@ -590,8 +590,8 @@ Deno.test("ordinary work gets a spare account first; the spare-quota run there y
     await settle();
     assertEquals(profiles, Array(4).fill("~/.claude-b"));
 
-    // The members finish; ordinary work now uses b's spare, so the run
-    // starts nothing more from its queue, and its members start no child.
+    // The members finish. Ordinary work now uses b's spare, but the user
+    // started this team, so it keeps its claim: its queue goes on.
     const queued = team().queue.length;
     h.clock.now = NOW + 5 * 60_000;
     for (const member of members()) {
@@ -600,14 +600,8 @@ Deno.test("ordinary work gets a spare account first; the spare-quota run there y
     await settle();
     h.host.checkTeams();
     await settle();
-    assertEquals(members().length, running, "nothing more started");
-    assertEquals(team().queue.length, queued);
-    const spawned = await h.driver.tool(members()[0].id, "spawn_session", {
-      prompt: "help",
-      worktree: "help-1",
-    });
-    assertEquals(spawned.isError, true, spawned.text);
-    assertStringIncludes(spawned.text, "gives way");
+    assert(members().length > running, "more started from the queue");
+    assert(team().queue.length < queued);
 
     // The spare spent, ordinary starts are not steered off b because the
     // team still paces on it: b, the least used, takes the next one.

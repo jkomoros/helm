@@ -613,7 +613,8 @@ export class SparePolicy implements Policy {
    * work runs there. Ordinary sessions take the spare first, and the run
    * gets what room is left (`spareRoom`, one session per
    * `SPARE_PER_SESSION` of spare): ordinary work never waits for a run;
-   * the run waits for it.
+   * the run waits for it. Only a run helm started by itself yields
+   * (`#yields`).
    */
   #roomLeftForSpare(profile: string, window: string): number | null {
     const ordinary =
@@ -630,10 +631,24 @@ export class SparePolicy implements Policy {
     return Math.max(0, (spendable > 0 ? spareRoom(spendable) : 0) - ordinary);
   }
 
+  /**
+   * Whether a run gives way to ordinary work: one helm started on its own
+   * (the "Spend spare quota by itself" switch, `startedBy: "auto"`) does.
+   * One the user started themselves (Start these, Spend it) keeps its claim
+   * on the spare: the user chose to spend it on dreams.
+   */
+  #yields(run: SpareRun): boolean {
+    // "auto" is the record's own word for the switch, not an issuer, and
+    // would read as a human one.
+    return run.startedBy === "auto" ||
+      !this.#port.isHumanIssuer(run.startedBy);
+  }
+
   /** A paced team's concurrency, less what ordinary work there takes. */
   #yieldedConcurrent(team: Team): number {
     const target = team.target;
-    if (!target) return team.concurrent;
+    const run = this.#spareRuns.forTeam(team.id);
+    if (!target || !run || !this.#yields(run)) return team.concurrent;
     const left = this.#roomLeftForSpare(target.profile, target.window);
     return left === null ? team.concurrent : Math.min(team.concurrent, left);
   }
@@ -644,7 +659,7 @@ export class SparePolicy implements Policy {
    */
   spareYieldRefusal(sessionId: string): string | null {
     const run = this.#spareRunOf(sessionId);
-    if (!run) return null;
+    if (!run || !this.#yields(run)) return null;
     const left = this.#roomLeftForSpare(run.profile, run.window);
     if (left === null) return null;
     const working =

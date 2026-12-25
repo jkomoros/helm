@@ -319,8 +319,10 @@ and an account a run paces on is not passed over. Where both want the same
 spare, the run yields: a team's queue starts members only as far as the spare
 carries more than the ordinary sessions there, and a run's pinned sessions are
 refused new children while it does not (`#roomLeftForSpare` in
-`src/policies/spare.ts`). The spare figure itself falls as ordinary work spends
-it, and at nothing spare the run ends (§5).
+`src/policies/spare.ts`). That holds for a run helm starts by itself (the
+switch, §4). A run the user started (**Spend it**, **Start these**) keeps its
+claim on the spare: they chose to spend it on dreams. The spare figure itself
+falls as ordinary work spends it, and at nothing spare the run ends (§5).
 
 ## 4. The automatic trigger
 

@@ -97,7 +97,7 @@ Deno.test("host timers: without resumeInterrupted only heal and unpark", async (
   ]);
 });
 
-Deno.test("host timers: all six, in order, with a bus and the lifecycle watch", async () => {
+Deno.test("host timers: all seven, in order, with a bus and the lifecycle watch", async () => {
   assertEquals(
     await intervals({
       resumeInterrupted: true,
@@ -111,6 +111,7 @@ Deno.test("host timers: all six, in order, with a bus and the lifecycle watch", 
       MIN, // burn
       30_000, // lifecycle look
       MIN, // spare + teams
+      MIN, // pins + deadlines
     ],
   );
 });
@@ -122,6 +123,6 @@ Deno.test("host timers: no bus, no burn; lifecycle max 0, no look", async () => 
       bus: { ...DEFAULT_BUS_CONFIG, enabled: false },
       lifecycleWatch: { max: 0, tellAgent: true },
     }),
-    [5 * MIN, 30_000, 10 * MIN, MIN],
+    [5 * MIN, 30_000, 10 * MIN, MIN, MIN],
   );
 });

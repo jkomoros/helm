@@ -8,10 +8,13 @@ import { Store } from "../src/host/store.ts";
 import type { Command } from "../src/host/types.ts";
 import {
   deadlineStep,
+  nextReset,
   pump,
   QUEUE_LEAST_MS,
+  resetDeadline,
   type Team,
   type TeamStart,
+  trackReset,
   WRAP_MS,
 } from "../src/host/teams.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
@@ -56,6 +59,99 @@ Deno.test("a deadline wraps up once, then holds once", () => {
   // helm was down through the wrap-up: it holds, with no late wrap-up.
   assertEquals(deadlineStep({ at }, at + HOUR), "hold");
   assertEquals(deadlineStep({ at, firedAt: at }, at + HOUR), null);
+});
+
+function limit(profile: string, window: string, resetsAt: number | null) {
+  return {
+    profile,
+    window,
+    status: "allowed",
+    utilization: 0.3,
+    resetsAt: resetsAt === null ? null : resetsAt / 1000,
+    updatedAt: "",
+  };
+}
+
+Deno.test("a reset deadline is the account's next reset of a window, the soonest by default", () => {
+  const limits = [
+    limit("~/a", "five_hour", NOW + 2 * HOUR),
+    limit("~/a", "seven_day", NOW + 50 * HOUR),
+    // A window whose reset has passed starts afresh at its next use.
+    limit("~/b", "five_hour", NOW - HOUR),
+  ];
+  assertEquals(resetDeadline(limits, "~/a", null, NOW), {
+    at: NOW + 2 * HOUR,
+    reset: { window: "five_hour", leadMs: 0 },
+  });
+  assertEquals(
+    resetDeadline(limits, "~/a", "seven_day", NOW, {
+      leadMs: 30 * 60_000,
+      setBy: "user",
+    }),
+    {
+      at: NOW + 50 * HOUR - 30 * 60_000,
+      reset: { window: "seven_day", leadMs: 30 * 60_000 },
+      setBy: "user",
+    },
+  );
+  assertEquals(nextReset(limits, "~/b", "five_hour", NOW), NOW + 5 * HOUR);
+  // Nothing said of the window: no deadline.
+  assertEquals(resetDeadline(limits, "~/b", "seven_day", NOW), null);
+  // Too near to hold before.
+  assertEquals(
+    resetDeadline(limits, "~/a", "five_hour", NOW, { leadMs: 3 * HOUR }),
+    null,
+  );
+});
+
+Deno.test("a reset deadline follows its account's reset until it comes", () => {
+  const deadline = {
+    at: NOW + 2 * HOUR,
+    reset: { window: "five_hour" as const, leadMs: 0 },
+    wrappedAt: NOW + 2 * HOUR - WRAP_MS,
+  };
+  // The family moved to an account that resets later: held then, and told
+  // to wrap up again.
+  const later = trackReset(
+    deadline,
+    [limit("~/b", "five_hour", NOW + 4 * HOUR)],
+    "~/b",
+    NOW + HOUR,
+  );
+  assertEquals(later, {
+    at: NOW + 4 * HOUR,
+    reset: { window: "five_hour", leadMs: 0 },
+  });
+  // The same reset, give or take a reading: it stands.
+  assertEquals(
+    trackReset(
+      deadline,
+      [limit("~/a", "five_hour", NOW + 2 * HOUR + 20_000)],
+      "~/a",
+      NOW,
+    ),
+    null,
+  );
+  // Once it came, the next window's reset is never taken for it.
+  assertEquals(
+    trackReset(
+      deadline,
+      [limit("~/a", "five_hour", NOW + 7 * HOUR)],
+      "~/a",
+      NOW + 2 * HOUR,
+    ),
+    null,
+  );
+  // A fixed deadline is never moved.
+  assertEquals(
+    trackReset(
+      { at: NOW + HOUR },
+      [limit("~/a", "five_hour", NOW + 3 * HOUR)],
+      "~/a",
+      NOW,
+    ),
+    null,
+  );
 });
 
 Deno.test("a team's queue starts as room allows, never while held", () => {
@@ -329,6 +425,121 @@ Deno.test("a team starts what room allows, queues the rest, and Stop all holds t
     await h.execute({ kind: "team", teamId, action: "resume" });
     await settle();
     assertEquals(members().length, 3);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("pause at reset: wrapped up before the account's reset, held at it, done with once the user speaks", async () => {
+  const h = await teamHost();
+  try {
+    // ~/.claude-a's week resets at NOW + 100 h; its 5-hour window at +3 h.
+    h.store.writeLimit({
+      profile: "~/.claude-a",
+      window: "five_hour",
+      status: "allowed",
+      utilization: 0.2,
+      resetsAt: (NOW + 3 * HOUR) / 1000,
+    });
+    const started = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: "work",
+      profile: "~/.claude-a",
+      worktree: "until-reset",
+      untilReset: true,
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    const rootId = started.sessionId!;
+    assertEquals(h.session(rootId).deadline?.at, NOW + 3 * HOUR);
+    assertEquals(h.session(rootId).deadline?.reset?.window, "five_hour");
+    await settle();
+
+    // The window was reckoned afresh: the deadline follows it.
+    h.store.writeLimit({
+      profile: "~/.claude-a",
+      window: "five_hour",
+      status: "allowed",
+      utilization: 0.2,
+      resetsAt: (NOW + 4 * HOUR) / 1000,
+    });
+    h.clock.now = NOW + HOUR;
+    h.host.checkTeams();
+    assertEquals(h.session(rootId).deadline?.at, NOW + 4 * HOUR);
+
+    h.clock.now = NOW + 4 * HOUR - WRAP_MS + 1;
+    h.host.checkTeams();
+    await settle();
+    assert(
+      h.driver.calls.some((call) =>
+        call.id === rootId &&
+        JSON.stringify(call).includes("when its account's quota resets")
+      ),
+      "told to wrap up before the reset",
+    );
+    h.clock.now = NOW + 4 * HOUR + 1;
+    h.host.checkTeams();
+    await settle();
+    assert(h.session(rootId).deadline?.firedAt !== undefined);
+    assertEquals(h.session(rootId).burn?.throttled, true);
+
+    // The user picks it up again: the deadline is done with.
+    h.driver.emit(rootId, claudeEvents.result());
+    await settle();
+    const typed = await h.execute({
+      kind: "prompt",
+      sessionId: rootId,
+      text: "go on",
+    });
+    assertEquals(typed.status, "succeeded", JSON.stringify(typed));
+    assertEquals(h.session(rootId).deadline ?? null, null);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("only the user sets a reset deadline, on a root, and only on a window the account knows", async () => {
+  const h = await teamHost();
+  try {
+    const started = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: "work",
+      profile: "~/.claude-a",
+      worktree: "mark-later",
+    });
+    const rootId = started.sessionId!;
+    const agent = await h.execute(
+      { kind: "set-deadline", sessionId: rootId, at: null, reset: true },
+      "session:someone",
+    );
+    assertEquals(agent.status, "failed");
+    // No 5-hour figures for this account.
+    const none = await h.execute({
+      kind: "set-deadline",
+      sessionId: rootId,
+      at: null,
+      reset: "five_hour",
+    });
+    assertEquals(none.status, "failed");
+    const week = await h.execute({
+      kind: "set-deadline",
+      sessionId: rootId,
+      at: null,
+      reset: "seven_day",
+    });
+    assertEquals(week.status, "succeeded", JSON.stringify(week));
+    assertEquals(h.session(rootId).deadline?.at, NOW + 100 * HOUR);
+    assertEquals(h.session(rootId).deadline?.setBy, "user");
+    const cleared = await h.execute({
+      kind: "set-deadline",
+      sessionId: rootId,
+      at: null,
+    });
+    assertEquals(cleared.status, "succeeded");
+    assertEquals(h.session(rootId).deadline ?? null, null);
   } finally {
     await h.host.stop();
     h.app.remove();

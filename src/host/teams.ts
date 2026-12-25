@@ -10,7 +10,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import type { SessionDeadline } from "./types.ts";
+import type { ProfileLimit, ResetWindow, SessionDeadline } from "./types.ts";
 
 const MINUTE = 60_000;
 
@@ -34,6 +34,11 @@ export interface TeamStart {
   pinUntil: number | null;
   /** Wrapped up and held then (ms); null: it carries on. */
   deadline: number | null;
+  /**
+   * Held at its account's reset instead, kept on it as it moves (the
+   * start's own `untilReset`); `deadline` is then the reset as it stood.
+   */
+  untilReset?: { window: ResetWindow; leadMs?: number; wrapMs?: number };
   /** What the start is for, for the layer that made it (a dream's id). */
   tag?: string;
 }
@@ -158,15 +163,120 @@ export function deadlineStep(
 ): "wrap" | "hold" | null {
   if (deadline.firedAt !== undefined) return null;
   if (now >= deadline.at) return "hold";
-  if (deadline.wrappedAt === undefined && now >= deadline.at - WRAP_MS) {
+  if (
+    deadline.wrappedAt === undefined &&
+    now >= deadline.at - (deadline.wrapMs ?? WRAP_MS)
+  ) {
     return "wrap";
   }
   return null;
 }
 
+/** The windows a family may be held at the reset of, soonest first. */
+export const RESET_WINDOWS: readonly ResetWindow[] = ["five_hour", "seven_day"];
+
+const WINDOW_MS: Record<ResetWindow, number> = {
+  five_hour: 5 * 60 * MINUTE,
+  seven_day: 7 * 24 * 60 * MINUTE,
+};
+
+export function isResetWindow(window: unknown): window is ResetWindow {
+  return (RESET_WINDOWS as readonly unknown[]).includes(window);
+}
+
+/**
+ * The next reset of `window` on `profile`, ms, by its usage figures. A
+ * window whose reset has passed starts afresh at its next use, so its next
+ * reset is a whole window from now at the soonest: that, until a figure
+ * says. Null when the account has said nothing of that window.
+ */
+export function nextReset(
+  limits: readonly ProfileLimit[],
+  profile: string,
+  window: ResetWindow,
+  now: number,
+): number | null {
+  const limit = limits.find((each) =>
+    each.profile === profile && each.window === window
+  );
+  if (!limit) return null;
+  if (limit.resetsAt !== null && limit.resetsAt * 1000 > now) {
+    return limit.resetsAt * 1000;
+  }
+  return now + WINDOW_MS[window];
+}
+
+/**
+ * A deadline at the next reset of `window` on `profile` (null: the window
+ * that resets soonest), `leadMs` before it. Null when no such reset is
+ * known, or it is too near to hold before.
+ */
+export function resetDeadline(
+  limits: readonly ProfileLimit[],
+  profile: string,
+  window: ResetWindow | null,
+  now: number,
+  options: {
+    leadMs?: number;
+    wrapMs?: number;
+    setBy?: SessionDeadline["setBy"];
+  } = {},
+): SessionDeadline | null {
+  const leadMs = options.leadMs ?? 0;
+  const resets = (window ? [window] : RESET_WINDOWS).flatMap((each) => {
+    const at = nextReset(limits, profile, each, now);
+    return at === null ? [] : [{ window: each, at }];
+  }).sort((a, b) => a.at - b.at);
+  const soonest = resets[0];
+  if (!soonest || soonest.at - leadMs <= now) return null;
+  return {
+    at: soonest.at - leadMs,
+    reset: { window: soonest.window, leadMs },
+    ...(options.wrapMs !== undefined ? { wrapMs: options.wrapMs } : {}),
+    ...(options.setBy ? { setBy: options.setBy } : {}),
+  };
+}
+
+/**
+ * A reset deadline kept on the next reset of its window on `profile`, the
+ * account its family runs on now: the deadline with `at` moved, or null
+ * when it stands. Only before `at`: once that has come, a figure of the
+ * next window is never taken for this one.
+ */
+export function trackReset(
+  deadline: SessionDeadline,
+  limits: readonly ProfileLimit[],
+  profile: string,
+  now: number,
+): SessionDeadline | null {
+  const reset = deadline.reset;
+  if (!reset || deadline.firedAt !== undefined || now >= deadline.at) {
+    return null;
+  }
+  const limit = limits.find((each) =>
+    each.profile === profile && each.window === reset.window
+  );
+  if (!limit || limit.resetsAt === null || limit.resetsAt * 1000 <= now) {
+    return null;
+  }
+  const at = limit.resetsAt * 1000 - reset.leadMs;
+  if (Math.abs(at - deadline.at) < MINUTE) return null;
+  const moved: SessionDeadline = { ...deadline, at };
+  // Moved later than its wrap-up: told again when that comes.
+  if (
+    moved.wrappedAt !== undefined &&
+    now < at - (deadline.wrapMs ?? WRAP_MS)
+  ) {
+    delete moved.wrappedAt;
+  }
+  return moved;
+}
+
 /** The words helm puts into a family's working turns before its deadline. */
-export function wrapText(clock: string): string {
-  return `helm: this session's time ends at ${clock}, and helm stops it ` +
+export function wrapText(clock: string, atReset = false): string {
+  return `helm: this session's time ends at ${clock}` +
+    (atReset ? `, when its account's quota resets` : ``) +
+    `, and helm stops it ` +
     `then. Wrap up now: commit what you have to its branch and push it, ` +
     `write down where you got to (update_dream, if this is a dream's ` +
     `work), start nothing new, and end with your report.`;

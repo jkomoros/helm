@@ -172,6 +172,11 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
     const root = h.host.listSessions().find((s) => s.id === rootId)!;
     assertEquals(root.profile, "~/.claude-b");
     assertStringIncludes(root.title, "Spare quota: Claude until");
+    // Held at the account's reset by its deadline, wrapped up at the cutoff.
+    const run = h.host.describe().spareRuns[0];
+    assertEquals(root.deadline?.at, run.resetsAt);
+    assertEquals(root.deadline?.reset?.leadMs, 0);
+    assertEquals(root.deadline?.wrapMs, run.resetsAt - run.cutoff);
     const brief = JSON.stringify(
       h.driver.calls.filter((call) => call.id === rootId),
     );

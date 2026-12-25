@@ -757,3 +757,32 @@ export function nudge(
  * so its keycaps show even on a touch screen.
  */
 export const KEYBOARD_KEY = "helm.keys.keyboard";
+
+/**
+ * How a title's rename field was opened: by a click (or Enter on the
+ * focused title), or by the bare `t` shortcut.
+ */
+export type RenameOpener = "pointer" | "key";
+
+/** How a rename field is left: Enter, focus moving away, or Escape. */
+export type RenameEnd = "enter" | "blur" | "escape";
+
+/**
+ * The title a rename saves, or null to keep the old one. A field the `t`
+ * shortcut opened saves on Enter only: `t` is often the first letter of a
+ * sentence typed while focus was not in the composer, and the rest of the
+ * sentence lands in the field; clicking into the composer then must not
+ * make that fragment the title. A field opened by a click saves on blur
+ * too, as a deliberate edit does.
+ */
+export function renameResult(
+  opener: RenameOpener,
+  end: RenameEnd,
+  value: string,
+  current: string,
+): string | null {
+  if (end === "escape") return null;
+  if (end === "blur" && opener === "key") return null;
+  const title = value.trim();
+  return title && title !== current ? title : null;
+}

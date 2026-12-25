@@ -81,6 +81,9 @@ import {
   nextQueue,
   nudge,
   NUDGE_KEY,
+  type RenameEnd,
+  type RenameOpener,
+  renameResult,
   SEQUENCE_MS,
   type ShortcutId,
   step,
@@ -476,6 +479,8 @@ interface SavedView {
   showArchived: boolean;
   showFeedback: boolean;
   renaming: boolean;
+  /** How that rename was opened; missing in a view saved before it was kept. */
+  renameOpener?: RenameOpener;
   /** Oldest event held, so the reader's place is loaded again. */
   firstSeq: number;
   places: ReadingPlace[];
@@ -634,6 +639,8 @@ export class HelmApp extends LitElement {
   #routeRelated: string[] = [];
   #showArchived = false;
   #renaming = false;
+  /** How the title's rename field was opened: `t` saves on Enter only. */
+  #renameOpener: RenameOpener = "pointer";
   /**
    * On a phone the session's header shows its status, and its settings
    * (account, model, mode, Archive, Feedback) only once asked for.
@@ -2532,7 +2539,7 @@ export class HelmApp extends LitElement {
     },
     rename: {
       enabled: () => this.#currentId !== null && !this.#renaming,
-      run: () => this.#startRename(),
+      run: () => this.#startRename("key"),
     },
     "toggle-view": {
       enabled: () => this.#currentId !== null,
@@ -3183,6 +3190,7 @@ export class HelmApp extends LitElement {
       showArchived: this.#showArchived,
       showFeedback: this.#showFeedback,
       renaming: this.#renaming,
+      renameOpener: this.#renameOpener,
       firstSeq: this.#transcript?.firstSeq ?? 0,
       places: this.#views().map((view) => view.place()),
       focus: draft
@@ -3202,6 +3210,8 @@ export class HelmApp extends LitElement {
     if (!view) return;
     if (this.#currentId) {
       this.#renaming = view.renaming;
+      // An old saved view does not say: take the safer way.
+      this.#renameOpener = view.renameOpener ?? "key";
     } else {
       this.#restoring = null;
     }
@@ -8515,8 +8525,9 @@ export class HelmApp extends LitElement {
     card?.focus({ preventScroll: true });
   }
 
-  #startRename(): void {
+  #startRename(opener: RenameOpener): void {
     this.#renaming = true;
+    this.#renameOpener = opener;
     this.requestUpdate();
     this.updateComplete.then(() =>
       this.querySelector<HTMLInputElement>(".rename")?.select()
@@ -8946,14 +8957,20 @@ export class HelmApp extends LitElement {
     const view = this.#viewChoice.of(session.id);
     // Answered once in this quick pass: its cards and composer wait.
     const passLocked = locked(this.#pass, session.id);
-    const rename = (event: Event) => {
-      // Taking the field off the page blurs it too, after Escape gave up.
+    const rename = (event: Event, end: RenameEnd) => {
+      // Taking the field off the page blurs it too, after Enter or Escape
+      // ended it.
       if (!this.#renaming) return;
       const input = event.currentTarget as HTMLInputElement;
       this.#renaming = false;
       this.#drafts.clear(`rename:${session.id}`);
-      const title = input.value.trim();
-      if (title && title !== session.title) {
+      const title = renameResult(
+        this.#renameOpener,
+        end,
+        input.value,
+        session.title,
+      );
+      if (title) {
         this.#command({ kind: "rename", sessionId: session.id, title });
       }
       this.requestUpdate();
@@ -8973,16 +8990,10 @@ export class HelmApp extends LitElement {
                 aria-label="Session name"
                 maxlength="200"
                 .value="${session.title}"
-                @blur="${rename}"
+                @blur="${(event: Event) => rename(event, "blur")}"
                 @keydown="${(event: KeyboardEvent) => {
-                  if (event.key === "Enter") {
-                    (event.currentTarget as HTMLElement).blur();
-                  }
-                  if (event.key === "Escape") {
-                    this.#drafts.clear(`rename:${session.id}`);
-                    this.#renaming = false;
-                    this.requestUpdate();
-                  }
+                  if (event.key === "Enter") rename(event, "enter");
+                  if (event.key === "Escape") rename(event, "escape");
                 }}"
               >
             `
@@ -8994,11 +9005,11 @@ export class HelmApp extends LitElement {
                 aria-label="${session.title}. Click to rename"
                 aria-keyshortcuts="t"
                 title="${tip("Click to rename", "rename")}"
-                @click="${this.#startRename}"
+                @click="${() => this.#startRename("pointer")}"
                 @keydown="${(event: KeyboardEvent) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    this.#startRename();
+                    this.#startRename("pointer");
                   }
                 }}"
               >${kindMark(session.kind) ?? nothing}${session.title}</h1>

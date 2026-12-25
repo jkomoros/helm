@@ -9,7 +9,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import { type Dream, isAccepted } from "./dreams.ts";
+import { type Dream, isAccepted, newestOf } from "./dreams.ts";
 import type { Spare, SpareWindow } from "./spare.ts";
 import { clockWithDay } from "../shared/park-time.ts";
 
@@ -262,6 +262,12 @@ export class SpareRuns {
 
 /** At most this many runs start in a day, by hand or by themselves. */
 export const MAX_RUNS_PER_DAY = 4;
+
+/**
+ * How many dreams a spender's brief lists. The backlog has no cap, so a
+ * long one is cut to its newest, to keep the brief well inside a prompt.
+ */
+export const BRIEF_MAX_DREAMS = 40;
 /** After a run on an account ends, none starts there by itself for this. */
 export const AUTO_COOLDOWN_MS = 60 * 60_000;
 
@@ -342,7 +348,8 @@ export function spareBrief(
   const percent = Math.round(spare.spendable * 100);
   const window = spare.window === "five_hour" ? "5-hour window" : "week";
   const children = childrenFor(spare.spendable);
-  const items = dreams.map((dream, index) =>
+  const { kept, note } = newestOf(dreams, BRIEF_MAX_DREAMS);
+  const items = kept.map((dream, index) =>
     [
       `${index + 1}. [${dream.id}] ${dream.title}`,
       `   ${dream.kind}, size ${dream.size}, ${
@@ -416,7 +423,14 @@ ${past}
 
 `
       : ""
-  }## The Dreams, ranked
+  }## The Dreams, ranked${
+    note
+      ? `
+
+These are ${note} the run may take, in rank order: the rest are older and
+left out to keep this brief short.`
+      : ""
+  }
 
 ${items}
 `;

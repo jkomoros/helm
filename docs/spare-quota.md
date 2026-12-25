@@ -73,11 +73,14 @@ Ways in:
 - **Agents** call a new bus tool, `propose_dream`, typically at the end of their
   work ("what I'd do next"): helm's guidance asks for 0 to 3 real follow-ups as
   each piece of work wraps up, `request_archive` reminds a session that proposed
-  none (once), and one titled like an item already in that repo is refused.
-  Their items land as `proposed`, and the user accepts one with a single tap. A
-  run may work on a `proposed` item but not land it; see decision 3. While an
-  item still waits, the agent that proposed it may correct it or take it back
-  with `revise_dream` (a fact it got wrong, a narrower scope); once the user has
+  none (once), and one titled like an item already in that repo is refused. The
+  backlog has no cap, so no follow-up is lost; where it must fit a bounded space
+  (the spender's brief lists at most `BRIEF_MAX_DREAMS`), it takes the newest
+  and says how many it left out (`newestOf` in `src/host/dreams.ts`). Their
+  items land as `proposed`, and the user accepts one with a single tap. A run
+  may work on a `proposed` item but not land it; see decision 3. While an item
+  still waits, the agent that proposed it may correct it or take it back with
+  `revise_dream` (a fact it got wrong, a narrower scope); once the user has
   accepted or dropped it, it is theirs.
 - **The spender itself** proposes what it found but did not have time for.
 

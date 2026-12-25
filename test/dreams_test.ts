@@ -5,11 +5,17 @@ import {
   type Dream,
   DreamBook,
   isAccepted,
-  MAX_PROPOSED,
+  newestOf,
   SEED_DREAMS,
   similarTitles,
 } from "../src/host/dreams.ts";
-import { landRefusal, runnable, saysLand } from "../src/host/spare-run.ts";
+import {
+  BRIEF_MAX_DREAMS,
+  landRefusal,
+  runnable,
+  saysLand,
+  spareBrief,
+} from "../src/host/spare-run.ts";
 import { FOLLOW_UP_NUDGE } from "../src/host/bus.ts";
 import { rig } from "./bus-rig.ts";
 
@@ -76,10 +82,67 @@ Deno.test("bad fields and too many proposals are refused", () => {
       dreams.save(undefined, { title: "x" }, "/r", "gone" as "open")
     ),
   );
-  for (let i = 0; i < MAX_PROPOSED; i++) {
+});
+
+Deno.test("the backlog has no cap: 150 proposals all wait", () => {
+  const dreams = book();
+  for (let i = 0; i < 150; i++) {
     dreams.propose({ title: `p${i}` }, "s", "/r");
   }
-  assert(refused(() => dreams.propose({ title: "one more" }, "s", "/r")));
+  const waiting = dreams.list().filter((dream) => dream.status === "proposed");
+  assertEquals(waiting.length, 150);
+  // The duplicate check still holds in a long backlog.
+  let duplicate = false;
+  try {
+    dreams.propose({ title: "p7" }, "s", "/r");
+  } catch {
+    duplicate = true;
+  }
+  assert(duplicate);
+});
+
+Deno.test("a bounded reader takes the newest, in the given order", () => {
+  const at = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+  // Ranked oldest last, so the order kept is not the order by age.
+  const all: Dream[] = Array.from({ length: 140 }, (_, i) => ({
+    id: `d${i}`,
+    title: `Dream ${i}`,
+    body: "",
+    kind: "build",
+    size: "S",
+    risk: "safe",
+    repo: "/r",
+    status: "open",
+    rank: i + 1,
+    source: "user",
+    pr: null,
+    note: null,
+    createdAt: at(139 - i),
+    updatedAt: at(139 - i),
+  }));
+  assertEquals(newestOf(all.slice(0, 10), 40), {
+    kept: all.slice(0, 10),
+    note: null,
+  });
+  const { kept, note } = newestOf(all, 40);
+  assertEquals(kept.map((d) => d.id), all.slice(0, 40).map((d) => d.id));
+  assertEquals(note, "the newest 40 of 140");
+  const brief = spareBrief(
+    {
+      profile: "~/.claude",
+      window: "five_hour",
+      spendable: 0.5,
+      resetsAt: Date.UTC(2026, 0, 1, 5),
+      cutoff: Date.UTC(2026, 0, 1, 4),
+    } as Parameters<typeof spareBrief>[0],
+    "Claude",
+    all,
+    false,
+  );
+  assertStringIncludes(brief, `the newest ${BRIEF_MAX_DREAMS} of 140`);
+  assertStringIncludes(brief, "[d0] Dream 0");
+  assertStringIncludes(brief, `[d${BRIEF_MAX_DREAMS - 1}]`);
+  assert(!brief.includes(`[d${BRIEF_MAX_DREAMS}]`));
 });
 
 Deno.test("only the user edits dreams; an agent proposes by its tool", async () => {

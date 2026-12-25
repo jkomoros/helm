@@ -64,8 +64,6 @@ export interface Dream extends DreamFields {
 export const MAX_DREAM_TITLE = 160;
 export const MAX_DREAM_BODY = 4000;
 export const MAX_DREAM_NOTE = 1000;
-/** How many an agent may have waiting for the user's tap at once. */
-export const MAX_PROPOSED = 100;
 
 export class DreamError extends Error {
   constructor(readonly code: string, message: string) {
@@ -173,6 +171,27 @@ export function similarTitles(a: string, b: string): boolean {
   return shared / (left.size + right.size - shared) >= 0.6;
 }
 
+/**
+ * The newest `max` of `dreams` (by when each was made), in their given
+ * order, and a line saying what was left out ("the newest 40 of 140"), or
+ * null if none was. The backlog has no cap, so whatever must fit it in a
+ * bounded space (a prompt, a tool result) takes it through this.
+ */
+export function newestOf(
+  dreams: readonly Dream[],
+  max: number,
+): { kept: Dream[]; note: string | null } {
+  if (dreams.length <= max) return { kept: [...dreams], note: null };
+  const keep = new Set(
+    [...dreams].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, max).map((dream) => dream.id),
+  );
+  return {
+    kept: dreams.filter((dream) => keep.has(dream.id)),
+    note: `the newest ${max} of ${dreams.length}`,
+  };
+}
+
 /** Whether the user accepted a dream, so a run may land it. */
 export function isAccepted(dream: Dream): boolean {
   return dream.accepted ?? dream.source === "user";
@@ -219,7 +238,10 @@ export class DreamBook {
   }
 
   #last(): number {
-    return Math.max(0, ...this.store.dreams().map((dream) => dream.rank));
+    // A loop, not Math.max(...): spreading a long backlog overflows the stack.
+    let last = 0;
+    for (const dream of this.store.dreams()) last = Math.max(last, dream.rank);
+    return last;
   }
 
   #add(
@@ -251,15 +273,8 @@ export class DreamBook {
     sessionId: string,
     repo: string,
   ): Dream {
-    const waiting =
-      this.store.dreams().filter((dream) => dream.status === "proposed").length;
-    if (waiting >= MAX_PROPOSED) {
-      throw new DreamError(
-        "too-many",
-        `${waiting} proposals already wait for the user; propose more ` +
-          "once they have looked.",
-      );
-    }
+    // No cap on how many wait: an agent's follow-up is never lost. Where
+    // the backlog must fit a bounded space, `newestOf` takes the newest.
     const fields = dreamFields(raw, { repo });
     // Done items are left out: the same work may be worth doing again.
     const twin = this.store.dreams().find((dream) =>

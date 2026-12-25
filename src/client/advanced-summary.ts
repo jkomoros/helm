@@ -33,6 +33,8 @@ export interface AdvancedState {
   sandbox: DraftValue | undefined;
   defaultSandbox: boolean;
   instructions: DraftValue | undefined;
+  /** "Pause when its account's quota resets" is ticked. */
+  untilReset?: DraftValue | undefined;
 }
 
 /** The settings under Advanced that are not their defaults, in form order. */
@@ -75,6 +77,9 @@ export function advancedChips(state: AdvancedState): AdvancedChip[] {
       field: "sandbox",
       label: state.sandbox ? "Sandbox on" : "Sandbox off",
     });
+  }
+  if (state.untilReset === true) {
+    chips.push({ field: "untilReset", label: "Pauses at reset" });
   }
   if (typeof state.instructions === "string" && state.instructions.trim()) {
     chips.push({ field: "instructions", label: "System prompt" });

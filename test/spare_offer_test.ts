@@ -22,7 +22,7 @@ import type { Spare } from "../src/host/spare.ts";
 import { paceOf, paceToTell, type QuotaTarget } from "../src/host/teams.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
-import { settle } from "./bus-rig.ts";
+import { settle, until } from "./bus-rig.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -599,7 +599,8 @@ Deno.test("ordinary work gets a spare account first; a team the user started kee
     }
     await settle();
     h.host.checkTeams();
-    await settle();
+    // Its worktree takes git a moment to make.
+    await until(() => members().length > running);
     assert(members().length > running, "more started from the queue");
     assert(team().queue.length < queued);
 

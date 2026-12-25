@@ -627,7 +627,13 @@ Deno.test("a run the user started keeps its spare; one helm started by itself gi
   try {
     await auto.execute({ kind: "set-spare-auto", on: true });
     auto.host.checkSpareRuns();
-    await settle();
+    // The run has begun once its session is there: its worktree takes git
+    // a moment to make.
+    await until(() =>
+      auto.host.describe().spareRuns.some((run) =>
+        auto.host.listSessions().some((session) => session.id === run.rootId)
+      )
+    );
     const [run] = auto.host.describe().spareRuns;
     assertEquals(run.startedBy, "auto");
     // Room left: its spender may still start a child.

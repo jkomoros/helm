@@ -68,6 +68,7 @@ import {
   HTML_PANEL_EVENT,
   type HtmlPanelRequest,
   plainInline,
+  setLinkedSessions,
 } from "./markdown.ts";
 import {
   afterPark,
@@ -1318,6 +1319,7 @@ export class HelmApp extends LitElement {
         this.#onThisMachine = message.onThisMachine === true;
         this.#description = message.description;
         this.#sessions = new Map(message.sessions.map((s) => [s.id, s]));
+        setLinkedSessions(this.#sessions.values());
         this.#held = new Map();
         for (const act of message.held) {
           this.#held.set(act.sessionId, [
@@ -1434,6 +1436,7 @@ export class HelmApp extends LitElement {
           );
         }
         this.#sessions.set(message.session.id, message.session);
+        setLinkedSessions(this.#sessions.values());
         // A turn that ended may have opened or pushed to a pull request.
         if (
           message.session.id === this.#currentId &&

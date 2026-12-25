@@ -321,6 +321,22 @@ export function loginState(
  */
 export const ACTIVE_TURN_WEIGHT = 0.05;
 
+/**
+ * How much of an account's spare quota (`spareOf`) one session working there
+ * is taken to spend before the reset, so a burst of starts fills an expiring
+ * account only as far as its spare can carry them, and spills over after.
+ * The spare figure itself falls as they spend it, so this need only be rough.
+ */
+export const SPARE_PER_SESSION = 0.1;
+
+/**
+ * How many sessions an account's spare quota can keep busy until its reset:
+ * at least one, while there is a run's worth.
+ */
+export function spareRoom(spendable: number): number {
+  return Math.max(1, Math.round(spendable / SPARE_PER_SESSION));
+}
+
 export interface ProfileChoice {
   /** The configured default, which wins ties. */
   preferred?: string;
@@ -349,11 +365,13 @@ export interface ProfileChoice {
 }
 
 /**
- * Why a profile was chosen, for the form to say: `most-headroom` when it is
+ * Why a profile was chosen, for the form to say: `spare` when it has quota
+ * that would go unused at its reset (`spareOf`) and room for more work to
+ * spend it; `most-headroom` when it is
  * the one projected to end its week with the most room left; `default` when
  * helm knew nothing and went by the configured default.
  */
-export type PickReason = "most-headroom" | "default";
+export type PickReason = "spare" | "most-headroom" | "default";
 
 export interface ProfilePick {
   profile: string;
@@ -457,7 +475,16 @@ function standing(
  * use at its week's reset, `used + rate × hours left`, at its own pace
  * (else the week's average so far); the most headroom left wins. Low use
  * and a near reset both raise it, so there is no other ordering to weigh.
- * In order:
+ *
+ * Before all that, quota that would go unused is spent: an account with
+ * spare (`spareOf`, what the Usage panel offers to spend) and known room
+ * that lasts (item 1 below), with fewer sessions working there than its
+ * spare can keep busy (`spareRoom`), is chosen first, the one whose spare
+ * resets soonest, then the one with the most room for more. Spare is
+ * use-it-or-lose-it, so it beats headroom; once each expiring account has
+ * its fill, the rest spread by headroom as before.
+ *
+ * Otherwise, in order:
  *
  * 1. Known room under `ROOMY` on every window, and projected headroom at
  *    the reset: the most headroom.
@@ -497,6 +524,8 @@ export function chooseProfile(
     ? [preferred, ...profiles.filter((profile) => profile !== preferred)]
     : profiles;
   let best: Standing | null = null;
+  let spare: { standing: Standing; resetsAt: number; room: number } | null =
+    null;
   for (const profile of order) {
     if (isReserve(profile)) continue;
     const state = login(profile);
@@ -515,6 +544,26 @@ export function chooseProfile(
       }
     }
     const active = Math.max(0, activeByProfile?.[profile] ?? 0);
+    const expiring = raw.tier === 0 ? spareOf(own, now) : null;
+    if (expiring) {
+      const room = spareRoom(expiring.spendable) - active;
+      if (
+        room > 0 &&
+        (!spare || expiring.resetsAt < spare.resetsAt ||
+          (expiring.resetsAt === spare.resetsAt && room > spare.room))
+      ) {
+        spare = {
+          standing: {
+            ...raw,
+            detail: `${shortProfile(profile)}: ~${
+              Math.round(expiring.spendable * 100)
+            }% spare until ${whenGlance(expiring.resetsAt, now)}`,
+          },
+          resetsAt: expiring.resetsAt,
+          room,
+        };
+      }
+    }
     const each: Standing = active > 0
       ? {
         ...raw,
@@ -524,6 +573,13 @@ export function chooseProfile(
       }
       : raw;
     if (!best || byPlacement(each, best) < 0) best = each;
+  }
+  if (spare) {
+    return {
+      profile: spare.standing.profile,
+      reason: "spare",
+      detail: spare.standing.detail,
+    };
   }
   if (!best) return null;
   if (best.tier === 1) {
@@ -548,7 +604,11 @@ export function pickedProfileLabel(
   reason: PickReason | null,
 ): string | null {
   if (chosenByHand || profiles < 2) return null;
-  return reason === "most-headroom" ? "Most headroom" : "Default";
+  return reason === "spare"
+    ? "Spare quota"
+    : reason === "most-headroom"
+    ? "Most headroom"
+    : "Default";
 }
 
 export type UsageLevel = "ok" | "warn" | "full";

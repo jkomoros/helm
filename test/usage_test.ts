@@ -878,3 +878,71 @@ Deno.test("the open Usage detail has a Collapse at its foot, a quiet button", as
   assertEquals(foot?.[1].split(" ").includes("plain"), true);
   assertEquals(source.includes("▸</span>"), false, 'folds use icon("chevron")');
 });
+
+Deno.test("spare quota about to go unused wins over headroom, while it has room", () => {
+  // c would leave 50% unused at its reset in three hours; a and b have more
+  // projected headroom, but days to use it.
+  const limits = [
+    week("a", 0.1, 3, 0.001),
+    week("b", 0.2, 4, 0.001),
+    on("c", "seven_day", 0.42, {
+      resetsAt: NOW / 1000 + 3 * 3600,
+      rate: 0.002,
+      spendable: 0.5,
+    }),
+  ];
+  const pick = chooseProfile(["a", "b", "c"], limits, none, { now: NOW });
+  assertEquals(pick?.profile, "c");
+  assertEquals(pick?.reason, "spare");
+  assertEquals(pickedProfileLabel(false, 3, "spare"), "Spare quota");
+  // Its spare keeps five busy; with five working there, headroom decides.
+  assertEquals(
+    pickOf(["a", "b", "c"], limits, none, {
+      now: NOW,
+      activeByProfile: { c: 4 },
+    }),
+    "c",
+  );
+  assertEquals(
+    pickOf(["a", "b", "c"], limits, none, {
+      now: NOW,
+      activeByProfile: { c: 5 },
+    }),
+    "a",
+  );
+  // Of two with spare, the one that resets soonest.
+  const two = [
+    ...limits,
+    on("d", "seven_day", 0.3, {
+      resetsAt: NOW / 1000 + 3600,
+      spendable: 0.3,
+    }),
+  ];
+  assertEquals(pickOf(["a", "b", "c", "d"], two, none, { now: NOW }), "d");
+  // Near its 5-hour limit, it is not pushed into a block.
+  assertEquals(
+    pickOf(
+      [
+        "a",
+        "b",
+        "c",
+      ],
+      [...limits, on("c", "five_hour", 0.9)],
+      none,
+      { now: NOW },
+    ),
+    "a",
+  );
+  // Blocked, signed out or reserve: never.
+  assertEquals(
+    pickOf(["a", "b", "c"], limits, (p) => p === "c", { now: NOW }),
+    "a",
+  );
+  assertEquals(
+    pickOf(["a", "b", "c"], limits, none, {
+      now: NOW,
+      login: (p) => p === "c" ? "signed-out" : "signed-in",
+    }),
+    "a",
+  );
+});

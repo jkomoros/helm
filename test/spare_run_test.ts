@@ -577,3 +577,68 @@ Deno.test("past runs are told to the next, for sizing its picks", () => {
   // A run still going, or one that touched nothing, says nothing.
   assertEquals(pastRunsText([run()], () => "Claude"), "");
 });
+
+// Ordinary work fills `profile`'s spare: more sessions working there than
+// its spare can keep busy (`spareRoom`, at most ten).
+async function fillWithOrdinary(
+  h: Awaited<ReturnType<typeof spareHost>>,
+  profile: string,
+) {
+  for (let i = 0; i < 11; i++) {
+    const started = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: `ordinary ${i}`,
+      worktree: `ordinary-${i}`,
+      profile,
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+  }
+  await settle();
+}
+
+Deno.test("a run the user started keeps its spare; one helm started by itself gives way", async () => {
+  const mine = await spareHost();
+  try {
+    const started = await mine.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    await fillWithOrdinary(mine, "~/.claude-b");
+    const spawned = await mine.driver.tool(
+      started.sessionId!,
+      "spawn_session",
+      { prompt: "do item 1", worktree: "item-1" },
+    );
+    assertEquals(spawned.isError, false, spawned.text);
+  } finally {
+    await mine.host.stop();
+    mine.app.remove();
+  }
+
+  const auto = await spareHost();
+  try {
+    await auto.execute({ kind: "set-spare-auto", on: true });
+    auto.host.checkSpareRuns();
+    await settle();
+    const [run] = auto.host.describe().spareRuns;
+    assertEquals(run.startedBy, "auto");
+    // Room left: its spender may still start a child.
+    const first = await auto.driver.tool(run.rootId, "spawn_session", {
+      prompt: "do item 1",
+      worktree: "item-1",
+    });
+    assertEquals(first.isError, false, first.text);
+    await fillWithOrdinary(auto, run.profile);
+    const second = await auto.driver.tool(run.rootId, "spawn_session", {
+      prompt: "do item 2",
+      worktree: "item-2",
+    });
+    assertEquals(second.isError, true, second.text);
+    assertStringIncludes(second.text, "gives way");
+  } finally {
+    await auto.host.stop();
+    auto.app.remove();
+  }
+});

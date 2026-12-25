@@ -159,7 +159,8 @@ ping-ponging.
   ordinary starts see there. The team yields instead: its queue starts members
   only while the account's spare (`spareRoom`) carries more than the ordinary
   sessions working there (`SparePolicy`'s `#roomLeftForSpare`), and a run's
-  pinned sessions start no child while it does not.
+  pinned sessions start no child while it does not. A run the user started
+  themselves is exempt; one helm started by itself yields.
 - **Not done:** helm does not raise or lower a member's effort or model. The
   drivers cannot all change it mid-session. The pace line asks the agent to do
   it, and the queue does the rest.

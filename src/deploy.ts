@@ -38,6 +38,8 @@ const LAUNCHD_LABEL = "dev.helm.server";
 const BOOT_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_KEPT = 4000;
 const HEAD_SETTLE_MS = 3000;
+/** How often `watchHead` looks itself, in case the fs watch missed one. */
+const HEAD_POLL_MS = 5000;
 const SUBJECTS_SHOWN = 20;
 const CHECKOUT_FILES_SHOWN = 20;
 /** How long a drain may go on before the banner says it is stuck. */
@@ -1082,8 +1084,16 @@ function failureText(
 /**
  * Calls back soon after the checkout's commit changes, whoever changed it.
  * Git appends to `logs/HEAD` each time. Returns how to stop.
+ *
+ * An fs watch can miss or merge events (FSEvents under load, or a commit
+ * before the watch is ready), so a timer also looks at `logs/HEAD`'s size
+ * and time every few seconds: a missed event is late, never lost.
  */
-export function watchHead(projectDir: string, moved: () => void): () => void {
+export function watchHead(
+  projectDir: string,
+  moved: () => void,
+  pollMs = HEAD_POLL_MS,
+): () => void {
   const { success, stdout } = new Deno.Command("git", {
     args: [
       "-C",
@@ -1097,28 +1107,52 @@ export function watchHead(projectDir: string, moved: () => void): () => void {
     stderr: "null",
   }).outputSync();
   if (!success) return () => {};
-  let watcher: Deno.FsWatcher;
+  const logs = new TextDecoder().decode(stdout).trim();
+  const head = `${logs}/HEAD`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  // Commits tend to land in bursts; the last is the one to try.
+  const soon = () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    timer = setTimeout(moved, HEAD_SETTLE_MS);
+  };
+  const key = (info: Deno.FileInfo) => `${info.size}:${info.mtime?.getTime()}`;
+  const stamp = () => Deno.stat(head).then(key, () => "");
+  let seen = "";
   try {
-    watcher = Deno.watchFs(new TextDecoder().decode(stdout).trim(), {
-      recursive: false,
-    });
+    seen = key(Deno.statSync(head));
+  } catch {
+    // No commit yet: the first one changes it.
+  }
+  const poll = setInterval(async () => {
+    const now = await stamp();
+    if (stopped || now === seen) return;
+    seen = now;
+    soon();
+  }, pollMs);
+  let watcher: Deno.FsWatcher | undefined;
+  try {
+    watcher = Deno.watchFs(logs, { recursive: false });
   } catch (error) {
     console.error("helm: cannot watch the checkout for updates", error);
-    return () => {};
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  (async () => {
-    for await (const _ of watcher) {
-      // Commits tend to land in bursts; the last is the one to try.
-      clearTimeout(timer);
-      timer = setTimeout(moved, HEAD_SETTLE_MS);
-    }
-  })().catch((error) =>
-    console.error("helm: watching the checkout stopped", error)
-  );
+  const events = watcher;
+  if (events) {
+    (async () => {
+      for await (const _ of events) {
+        seen = await stamp();
+        soon();
+      }
+    })().catch((error) =>
+      console.error("helm: watching the checkout stopped", error)
+    );
+  }
   return () => {
+    stopped = true;
     clearTimeout(timer);
-    watcher.close();
+    clearInterval(poll);
+    events?.close();
   };
 }
 

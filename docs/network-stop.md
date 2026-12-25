@@ -25,8 +25,9 @@ token refresh failed: getaddrinfo ENOTFOUND") is a network stop.
 
 The turn's last end decides: a retry that then got through is no stop. A turn
 that ends normally counts only if its last words are a CLI's short notice that
-starts "API Error" (`networkNoticeText`), so an agent's own words about a
-network error, say from a build it ran, never count.
+starts Claude's "API Error" or Antigravity's "⚠ There was a network issue"
+(`networkNoticeText`), so an agent's own words about a network error, say from a
+build it ran, never count.
 
 At startup helm looks once at every idle or errored session with no wait, as it
 does for limit stops, so a stop logged while helm was down is paused too: only

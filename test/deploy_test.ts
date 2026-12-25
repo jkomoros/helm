@@ -1,9 +1,12 @@
 import { assert, assertEquals } from "@std/assert";
+import { join } from "node:path";
 import {
+  checkCheckout,
   checkFailure,
   commitSubjects,
   Deployer,
   describeCheckout,
+  killedBy,
   watchHead,
 } from "../src/deploy.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -973,6 +976,82 @@ Deno.test("a failed test run keeps the FAILURES summary past a long Check list",
     `${checked}\nerror: Test failed\n`,
   );
   assertEquals(failingTests(problem), ["two"]);
+});
+
+Deno.test("a test run killed mid-test says how it ended and what stderr said", () => {
+  const checked = Array.from(
+    { length: 300 },
+    (_, i) => `Check test/file_${i}_test.ts`,
+  ).join("\n");
+  const passed = Array.from(
+    { length: 300 },
+    (_, i) => `test ${i} ... ok (1ms)`,
+  ).join("\n");
+  const problem = checkFailure(
+    "test",
+    `${passed}\nrunning 5 tests from ./test/b_test.ts\nthe last one ...`,
+    `${checked}\nDeno has panicked. This is a bug in Deno.\n`,
+    "killed by SIGTERM",
+  );
+  assert(problem.startsWith("deno task test failed (killed by SIGTERM)"));
+  assert(problem.includes("the last one ..."));
+  assert(problem.includes("Deno has panicked"));
+  assert(!problem.includes("Check test/"));
+  assert(problem.length < 4200, `${problem.length}`);
+});
+
+Deno.test("a task's shell exit after a kill is read as the signal", () => {
+  assertEquals(
+    killedBy({ success: false, code: 143, signal: null }),
+    "SIGTERM",
+  );
+  assertEquals(
+    killedBy({ success: false, code: 137, signal: null }),
+    "SIGKILL",
+  );
+  assertEquals(
+    killedBy({ success: false, code: 1, signal: "SIGINT" }),
+    "SIGINT",
+  );
+  assertEquals(killedBy({ success: false, code: 1, signal: null }), null);
+});
+
+Deno.test("a check killed by another program is run once more, and a second kill refuses", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "helm-check-kill-" });
+  // The test task kills itself on each of its first `kills` runs.
+  const rig = async (kills: number) => {
+    await Deno.writeTextFile(join(dir, "count"), "0");
+    await Deno.writeTextFile(
+      join(dir, "t.ts"),
+      `const n = Number(Deno.readTextFileSync("count")) + 1;
+Deno.writeTextFileSync("count", String(n));
+console.log("running");
+if (n <= ${kills}) {
+  Deno.kill(Deno.pid, "SIGTERM");
+  await new Promise((r) => setTimeout(r, 5000));
+}`,
+    );
+    await Deno.writeTextFile(
+      join(dir, "deno.json"),
+      JSON.stringify({
+        tasks: { check: "true", test: "deno run --allow-all t.ts" },
+      }),
+    );
+  };
+  try {
+    await rig(1);
+    assertEquals(await checkCheckout(dir), null);
+    assertEquals(await Deno.readTextFile(join(dir, "count")), "2");
+    await rig(2);
+    const problem = await checkCheckout(dir);
+    assert(
+      problem?.startsWith("deno task test failed (killed by SIGTERM)"),
+      problem ?? "passed",
+    );
+    assertEquals(await Deno.readTextFile(join(dir, "count")), "2");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("Restart helm offers a restart onto the running code, when idle or now", async () => {

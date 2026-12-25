@@ -21,6 +21,11 @@ export interface HelmStatusInput {
   head: string | null;
   /** The deployer's status, as the pages get it. */
   update: UpdateStatus | null;
+  /**
+   * The check of a commit under way, and since when (ms), whether or not
+   * the banner shows it; left out or null, none.
+   */
+  check?: { commit: string; since: number } | null;
   quiet: QuietStatus;
   /** Keep awake, on a helm that can hold the Mac awake. */
   keepAwake?: KeepAwakeStatus;
@@ -100,8 +105,32 @@ export function helmStatusText(input: HelmStatusInput): string {
     );
   }
 
+  // The banner shows a check only once something is on offer; an agent is
+  // told of one whatever the banner shows, so that a check that never ends
+  // is seen as that, not as nothing to do.
+  const check = input.check ?? null;
+  const checkLine = check &&
+    `${short(check.commit)} is being checked, for ${
+        ago(now - check.since)
+      }. helm stops a check that runs past an hour and refuses its commit; ` +
+      "the next commit that lands is checked as usual.";
+
   if (!update) {
-    out.push("No update is on offer or being checked.");
+    if (checkLine) {
+      out.push(checkLine, "Nothing is on offer until a check passes.");
+    } else if (
+      head && running && head !== running && !quiet.demo &&
+      quiet.lowBattery === null
+    ) {
+      out.push(
+        `No update is on offer, and ${short(head)} is not being checked: ` +
+          "helm checks a commit within seconds of the checkout moving to " +
+          "it. If this lasts, the user's Restart helm (in the ⋯ menu) " +
+          "starts helm again, and it checks the checkout's commit then.",
+      );
+    } else {
+      out.push("No update is on offer or being checked.");
+    }
     return out.join("\n");
   }
 
@@ -124,6 +153,7 @@ export function helmStatusText(input: HelmStatusInput): string {
   } else {
     out.push("State: passed its checks, on offer.");
   }
+  if (checkLine && check!.commit !== update.commit) out.push(checkLine);
   if (update.failure && update.failure.commit !== update.commit) {
     out.push(
       `${short(update.failure.commit)} failed its checks after it.`,

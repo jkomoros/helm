@@ -103,3 +103,57 @@ Deno.test("every session can call helm_status, and it reads the deployer", async
   assertStringIncludes(out.text, "The banner says: Checking newer code");
   await r.host.stop();
 });
+
+Deno.test("a check under way is named, with how long it has run, though nothing is on offer", () => {
+  const text = helmStatusText({
+    running: OLD,
+    head: NEW,
+    update: null,
+    check: { commit: NEW, since: 0 },
+    quiet: quietOff,
+    checkout: null,
+    now: 5 * 3_600_000 + 3 * 60_000,
+  });
+  assertStringIncludes(text, "bbbbbbb is being checked, for 5 h 3 min.");
+  assertStringIncludes(text, "Nothing is on offer until a check passes.");
+  assertEquals(text.includes("No update is on offer"), false);
+});
+
+Deno.test("a checkout ahead with no check under way is said plainly", () => {
+  const text = helmStatusText({
+    running: OLD,
+    head: NEW,
+    update: null,
+    check: null,
+    quiet: quietOff,
+    checkout: null,
+    now: 0,
+  });
+  assertStringIncludes(
+    text,
+    "No update is on offer, and bbbbbbb is not being checked",
+  );
+  assertStringIncludes(text, "Restart helm");
+});
+
+Deno.test("a newer check beside what is on offer is named too", () => {
+  const update: UpdateStatus = {
+    commit: NEW,
+    problem: null,
+    changes: [],
+    approved: false,
+    waitingFor: [],
+    canRestart: true,
+  };
+  const text = helmStatusText({
+    running: OLD,
+    head: "ccccccc3333333",
+    update,
+    check: { commit: "ccccccc3333333", since: 0 },
+    quiet: quietOff,
+    checkout: null,
+    now: 120_000,
+  });
+  assertStringIncludes(text, "State: passed its checks, on offer.");
+  assertStringIncludes(text, "ccccccc is being checked, for 2 min.");
+});

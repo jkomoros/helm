@@ -45,6 +45,32 @@ directory, the guard, the commits watched, the backups and `helmDir` are all the
 checkout's, as before. `dataDir` is unchanged: a relative one is still resolved
 against the checkout.
 
+## A check that hangs
+
+A check once never ended: a `deno task test` in a commit's copy sat idle for
+hours, and the deployer, which checks one commit at a time, waited on it. Every
+commit that landed after it was noted and put off behind it, nothing was
+offered, and `helm_status` said only that no update was on offer.
+
+So a check is bounded twice:
+
+- **Each task run** (`deno task check`, `deno task test`) is stopped after
+  `TASK_TIMEOUT_MS` (15 min). A hang, like a kill, says nothing sure of the
+  code, so it is run once more before the commit is refused; the refusal says it
+  was stopped and after how long. Aborting `deno task` ends the command it runs
+  too.
+- **The whole check** of a commit (the copy, the tasks, the trial start) is
+  given up after `CHECK_TIMEOUT_MS` (an hour), wherever it hangs: the deployer
+  aborts it, refuses the commit saying so, and goes on to the newest commit in
+  the checkout. A check that throws is a refusal too, not a look that ends with
+  nothing settled.
+
+A refused commit holds back only itself: the next commit that lands is checked
+as usual. `helm_status` names the check under way and how long it has run, even
+while the banner shows nothing (with a deploy directory, a check is shown only
+beside an offer), and says so when the checkout is ahead of what runs with no
+check under way.
+
 ## Where it lives, and why
 
 Inside the checkout, ignored by git (`/.deploy/` in `.gitignore`):

@@ -42,6 +42,21 @@ const SUBJECTS_SHOWN = 20;
 const CHECKOUT_FILES_SHOWN = 20;
 /** How long a drain may go on before the banner says it is stuck. */
 export const DRAIN_STALL_MS = 15 * 60_000;
+/**
+ * How long one run of a check task (`deno task check`, `deno task test`) may
+ * take before it is taken for hung and stopped. A hang, like a kill, says
+ * nothing sure of the code (a test stuck on a busy machine), so it is run
+ * once more before the commit is refused.
+ */
+export const TASK_TIMEOUT_MS = 15 * 60_000;
+/**
+ * How long a whole check of a commit may take before the deployer gives up
+ * on it, refuses it and moves on: the backstop for a check that hangs
+ * anywhere, past the bound on each task. A test run that hung for hours once
+ * held every later commit unchecked (docs/deploy-dir.md, "A check that
+ * hangs").
+ */
+export const CHECK_TIMEOUT_MS = 60 * 60_000;
 
 /** What is out of place in helm's checkout, in a few plain lines. */
 export function describeCheckout(checkout: CheckoutReport): string {
@@ -149,6 +164,8 @@ export interface DeployerOptions {
   drain?: (on: boolean) => void;
   /** How long a drain goes on before the pages say it is stuck. */
   drainStallMs?: number;
+  /** How long a check of one commit may take. Left out, `CHECK_TIMEOUT_MS`. */
+  checkTimeoutMs?: number;
 }
 
 /** How an update that changes only the page goes live without a restart. */
@@ -203,6 +220,11 @@ export class Deployer {
   #checking: { commit: string; changes: string[] } | null = null;
   /** The commit that failed its preflight, with how. */
   #refused: Refused | null = null;
+  /**
+   * The check running now, and since when (ms): whether or not the pages
+   * are shown it, so that `helm_status` can say a check is under way.
+   */
+  #underway: { commit: string; since: number } | null = null;
   /** A human has agreed to the update, or none needs to. */
   #approved: boolean;
   /** Restart without waiting even for the orchestrator's sub-agents. */
@@ -304,6 +326,11 @@ export class Deployer {
     this.#unsubscribe();
     this.#listeners.clear();
     return this.#looking;
+  }
+
+  /** The check of a commit under way now, and since when (ms), or null. */
+  checkUnderway(): { commit: string; since: number } | null {
+    return this.#underway && { ...this.#underway };
   }
 
   /** The commit whose code is live now: started from, or page-updated to. */
@@ -875,7 +902,7 @@ export class Deployer {
       this.#checking = { commit, changes: listed };
       this.#publish();
     }
-    const problem = await preflight(commit, this.#abort.signal);
+    const problem = await this.#bounded(commit, preflight);
     // What was tried is not what would start.
     if (this.#moved(commit)) return false;
     this.#checking = null;
@@ -905,6 +932,56 @@ export class Deployer {
     return true;
   }
 
+  /**
+   * Runs a check of `commit`, bounded in time. One that does not settle
+   * within `checkTimeoutMs` is stopped and resolves as a failure, so that a
+   * hang anywhere in it never holds every later commit unchecked; one that
+   * throws is a failure too. Stopping the deployer stops it.
+   */
+  async #bounded(
+    commit: string,
+    check: (commit: string, signal: AbortSignal) => Promise<string | null>,
+  ): Promise<string | null> {
+    const ms = this.#options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    this.#abort.signal.addEventListener("abort", stop);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Ends the wait even for a check that pays its signal no heed: a timeout,
+    // or the deployer stopping, whose `stop()` waits on this.
+    const cut = new Promise<string>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(
+          `The check did not finish within ${
+            Math.round(ms / 60_000)
+          } min, so helm stopped it. The next commit that lands is checked ` +
+            "as usual.",
+        );
+        controller.abort();
+      }, ms);
+      controller.signal.addEventListener(
+        "abort",
+        () => resolve("The check was stopped."),
+      );
+    });
+    const underway = { commit, since: Date.now() };
+    this.#underway = underway;
+    try {
+      return await Promise.race([
+        check(commit, controller.signal).catch((error) =>
+          `The check could not run: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        ),
+        cut,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      this.#abort.signal.removeEventListener("abort", stop);
+      if (this.#underway === underway) this.#underway = null;
+    }
+  }
+
   /** Whether a check of `commit` no longer settles anything. */
   #moved(commit: string): boolean {
     if (this.#stopped) return true;
@@ -915,7 +992,10 @@ export class Deployer {
   async #tryPage(page: PageLane, commit: string): Promise<boolean> {
     const name = commit.slice(0, 7);
     this.#note(`Checking ${name}, which changes only the page`);
-    let problem = await page.preflight(commit, this.#abort.signal);
+    let problem = await this.#bounded(
+      commit,
+      (commit, signal) => page.preflight(commit, signal),
+    );
     if (this.#moved(commit)) return false;
     let swap = () => false;
     if (problem === null) {
@@ -1159,31 +1239,41 @@ function endedBy(status: Deno.CommandStatus): string {
  *
  * A task killed by a signal helm did not send (another program on a busy
  * machine, memory pressure) says nothing of the commit, so it is run once
- * more before the commit is refused. A second kill refuses it, saying so.
+ * more before the commit is refused. A second kill refuses it, saying so. A
+ * run that has not finished after `taskTimeoutMs` is stopped, and is treated
+ * the same way.
  */
 export async function checkCheckout(
   projectDir: string,
   signal?: AbortSignal,
+  taskTimeoutMs = TASK_TIMEOUT_MS,
 ): Promise<string | null> {
   const decoder = new TextDecoder();
   for (const task of ["check", "test"]) {
     for (let attempt = 1;; attempt++) {
+      // Aborting `deno task` ends the command it runs, too.
+      const timeout = AbortSignal.timeout(taskTimeoutMs);
       const output = await new Deno.Command(Deno.execPath(), {
         args: ["task", task],
         cwd: projectDir,
         env: CHECK_ENV,
         stdout: "piped",
         stderr: "piped",
-        signal,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       }).output();
       if (signal?.aborted) return "The check was stopped.";
       if (output.success) break;
-      if (killedBy(output) && attempt < 2) continue;
+      const hung = timeout.aborted;
+      if ((hung || killedBy(output)) && attempt < 2) continue;
       return checkFailure(
         task,
         decoder.decode(output.stdout),
         decoder.decode(output.stderr),
-        endedBy(output),
+        hung
+          ? `stopped: it had not finished after ${
+            Math.round(taskTimeoutMs / 60_000)
+          } min`
+          : endedBy(output),
       );
     }
   }

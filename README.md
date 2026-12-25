@@ -1291,24 +1291,30 @@ both low use (more room) and a near reset (less time left to burn), so there is
 no other ordering to weigh. For work on Claude's top-tier model, that model's
 own weekly limit (`seven_day_scope`, `src/host/usage-scope.ts`) is projected
 too, and the tighter of the two weeks binds; for any other model it is left out.
-A profile with no week running counts its room as it stands. In order: profiles
-with room (every window still running under 80%, a refusing window counting as
-full and one past its reset as spent) projected to end their week with room, one
-signed in with no figures counting as unused; then those helm knows nothing of,
-neither figures nor login (fresh, used elsewhere, or signed out: it cannot
-tell); then those projected to run dry before their reset, and those whose
-5-hour window is on pace to hit its limit before it resets (the pace of its last
-45 minutes, docs/quota-forecast.md), the most headroom first; then those at 80%
-or more, least used first. One blocked by its limit, or known to be signed out,
-is never chosen. Ties go to the configured default, then to the order profiles
-are listed in, so with no figures at all the configured default stands. A
-reserve profile is never chosen. The form marks its pick "Most headroom", or
-"Default" when it knew nothing; its hover gives the numbers ("claude-third: on
-pace to end its week at 40% (resets Fri 1p)"). It keeps a profile chosen by
-hand. A sub-agent is picked for afresh, so a family's work goes where the quota
-is; spawn_session cannot name a profile. The provider's own in-process
-sub-agents (Claude's Agent tool, Codex's collaboration threads) run inside their
-session and stay on its profile.
+A profile with no week running counts its room as it stands. Before all of that,
+quota about to go unused is spent: a profile with spare quota (what the Usage
+panel offers to spend, docs/spare-quota.md) and room that lasts takes new work
+while fewer sessions work there than its spare can keep busy (one for each 10%
+of it, `spareRoom`), the one whose spare resets soonest first; a spare run's own
+members count among them, so a run's account takes ordinary work only once it
+has more spare than the run spends. The form marks such a pick "Spare quota".
+Past that, in order: profiles with room (every window still running under 80%, a
+refusing window counting as full and one past its reset as spent) projected to
+end their week with room, one signed in with no figures counting as unused; then
+those helm knows nothing of, neither figures nor login (fresh, used elsewhere,
+or signed out: it cannot tell); then those projected to run dry before their
+reset, and those whose 5-hour window is on pace to hit its limit before it
+resets (the pace of its last 45 minutes, docs/quota-forecast.md), the most
+headroom first; then those at 80% or more, least used first. One blocked by its
+limit, or known to be signed out, is never chosen. Ties go to the configured
+default, then to the order profiles are listed in, so with no figures at all the
+configured default stands. A reserve profile is never chosen. The form marks its
+pick "Most headroom", or "Default" when it knew nothing; its hover gives the
+numbers ("claude-third: on pace to end its week at 40% (resets Fri 1p)"). It
+keeps a profile chosen by hand. A sub-agent is picked for afresh, so a family's
+work goes where the quota is; spawn_session cannot name a profile. The
+provider's own in-process sub-agents (Claude's Agent tool, Codex's collaboration
+threads) run inside their session and stay on its profile.
 
 In the sidebar each profile has one usage bar, read the same on every row: the
 all-models week fills it and gives its percentage and reset (`primary` in

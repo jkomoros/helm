@@ -56,7 +56,10 @@ export interface AccountPoolPort {
   notify(notification: HostNotification): void;
   isStopped(): boolean;
   spendsCredits(profile: string): boolean;
-  /** Accounts a team is currently pacing itself on (placed on last). */
+  /**
+   * Accounts a team is currently pacing itself on: placed on last, unless
+   * one still has spare quota beyond what the team spends (`spareRoom`).
+   */
   targetedProfiles(): Set<string>;
   /** Active (`working`) session counts per profile across all workspaces. */
   activeByProfile?(): Record<string, number>;
@@ -197,6 +200,11 @@ export class AccountPool {
       .find((each) => each.length > 0);
     const candidates = offering ?? usable;
     const limits = this.limits();
+    // Quota about to go unused is spent first, on a targeted account too:
+    // a spare run's own members count among those working there
+    // (`spareRoom`), so a start goes there only while its spare can carry
+    // more than they already spend.
+    const offeringAll = all.filter(offers);
     const activeByProfile = this.#port.activeByProfile?.();
     const minHeadroom = options.workspace
       ? this.workspacePolicy(options.workspace)?.reserveHeadroom
@@ -213,14 +221,19 @@ export class AccountPool {
           : "unknown" as const,
       ...(activeByProfile ? { activeByProfile } : {}),
     };
+    const floor = minHeadroom !== undefined ? { minHeadroom } : {};
+    const spare = chooseProfile(
+      offeringAll.length > 0 ? offeringAll : all,
+      limits,
+      (profile) => !this.everyday(profile),
+      { ...choiceOptions, ...floor },
+    );
+    if (spare?.reason === "spare") return { ok: true, profile: spare.profile };
     const picked = chooseProfile(
       candidates,
       limits,
       (profile) => !this.everyday(profile),
-      {
-        ...choiceOptions,
-        ...(minHeadroom !== undefined ? { minHeadroom } : {}),
-      },
+      { ...choiceOptions, ...floor },
     );
     if (picked) return { ok: true, profile: picked.profile };
     if (minHeadroom !== undefined) {

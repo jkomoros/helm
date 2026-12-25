@@ -51,6 +51,7 @@ import {
   SPARE_DEFAULTS,
   spareOf,
 } from "../host/spare.ts";
+import { spareRoom } from "../shared/usage.ts";
 import type { Store } from "../host/store.ts";
 import {
   MAX_TEAM,
@@ -190,16 +191,18 @@ export class SparePolicy implements Policy {
     return this.#teams.get(teamId) !== undefined;
   }
 
-  /** Accounts a live team is currently pacing itself on (placed on last). */
-  targetedProfiles(): Set<string> {
-    const now = this.#port.now();
-    return new Set(
-      this.#teams.recent(50).flatMap((team) =>
-        team.target && !team.ended && team.target.by > now
-          ? [team.target.profile]
-          : []
-      ),
-    );
+  /**
+   * Whether a session is a spare-quota run's own work: in a run's family,
+   * or in a team pacing itself on an account's quota. Ordinary placement
+   * leaves such sessions out (`activeByProfile`), so they never take room
+   * from ordinary starts.
+   */
+  isSpareWork(sessionId: string): boolean {
+    if (this.#spareRunOf(sessionId)) return true;
+    const teamId = this.#port.store.session(this.#port.rootOf(sessionId))
+      ?.teamId;
+    const team = teamId ? this.#teams.get(teamId) : undefined;
+    return !!team?.target && !team.ended && team.target.by > this.#port.now();
   }
 
   offerNevers(): string[] {
@@ -577,7 +580,12 @@ export class SparePolicy implements Policy {
       ).length;
     const hold = this.#port.quiet.demo() || this.#port.quiet.lowBattery() ||
       this.#port.isDraining() || this.#paces.get(team.id) === "ahead";
-    const { start, drop } = pump(team, working, now, hold);
+    const { start, drop } = pump(
+      { ...team, concurrent: this.#yieldedConcurrent(team) },
+      working,
+      now,
+      hold,
+    );
     const ready = start.filter((each) => !this.#accountRefusal(each.profile));
     if (ready.length === 0 && drop.length === 0) return false;
     const taken = new Set<TeamStart>([...ready, ...drop]);
@@ -597,6 +605,56 @@ export class SparePolicy implements Policy {
       void this.#startTeamMember(team.id, each);
     }
     return true;
+  }
+
+  /**
+   * How many of a spare-quota run's sessions an account's spare can still
+   * carry once ordinary work there is counted, or null when no ordinary
+   * work runs there. Ordinary sessions take the spare first, and the run
+   * gets what room is left (`spareRoom`, one session per
+   * `SPARE_PER_SESSION` of spare): ordinary work never waits for a run;
+   * the run waits for it.
+   */
+  #roomLeftForSpare(profile: string, window: string): number | null {
+    const ordinary =
+      this.#port.store.listSessions().filter((session) =>
+        !session.archived && session.role !== "claims" &&
+        session.status === "working" && session.profile === profile &&
+        !this.isSpareWork(session.id)
+      ).length;
+    if (ordinary === 0) return null;
+    const limit = this.#port.pool.limits().find((each) =>
+      each.profile === profile && each.window === window
+    ) as (ProfileLimit & { spendable?: number | null }) | undefined;
+    const spendable = limit?.spendable ?? 0;
+    return Math.max(0, (spendable > 0 ? spareRoom(spendable) : 0) - ordinary);
+  }
+
+  /** A paced team's concurrency, less what ordinary work there takes. */
+  #yieldedConcurrent(team: Team): number {
+    const target = team.target;
+    if (!target) return team.concurrent;
+    const left = this.#roomLeftForSpare(target.profile, target.window);
+    return left === null ? team.concurrent : Math.min(team.concurrent, left);
+  }
+
+  /**
+   * Why a spare-quota run's session may not start another child now: ordinary
+   * work on the run's account already uses what is spare. Null when it may.
+   */
+  spareYieldRefusal(sessionId: string): string | null {
+    const run = this.#spareRunOf(sessionId);
+    if (!run) return null;
+    const left = this.#roomLeftForSpare(run.profile, run.window);
+    if (left === null) return null;
+    const working =
+      this.#port.familyOf(run.rootId).filter((session) =>
+        session.status === "working"
+      ).length;
+    if (working < left) return null;
+    return "ordinary work on this account is using its spare quota, and a " +
+      "spare-quota run gives way to it: start no new child now. Carry on " +
+      "with what is running, or end your turn.";
   }
 
   async #startTeamMember(

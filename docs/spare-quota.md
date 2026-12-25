@@ -361,7 +361,11 @@ well and need no writes. On Claude and Codex, `build` items go through the
 normal PR flow in a worktree.
 
 **Stopping.** helm stops the run; the spender's own judgment is not relied on
-for this.
+for this. The wrap-up and the hold at the reset are the generic "pause at reset"
+deadline (docs/session-groups.md §2): the spender carries one at the reset,
+wrapped up at the cutoff, and each bonus-only member one at the cutoff, all kept
+on the account's reset as it moves. What is the run's own is the budget, the
+record, and the hold when the run used what was spare.
 
 - At the cutoff, helm puts a wrap-up message into every working turn in the
   family: commit to the branch, push, write where you got to with

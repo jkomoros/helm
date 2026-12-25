@@ -45,10 +45,14 @@ import {
   withItem,
   wrapUpText,
 } from "../host/spare-run.ts";
-import { type Spare, SPARE_DEFAULTS, spareOf } from "../host/spare.ts";
+import {
+  type Spare,
+  SPARE_CUTOFF_MS,
+  SPARE_DEFAULTS,
+  spareOf,
+} from "../host/spare.ts";
 import type { Store } from "../host/store.ts";
 import {
-  deadlineStep,
   MAX_TEAM,
   type Pace,
   paceOf,
@@ -59,7 +63,6 @@ import {
   type Team,
   Teams,
   type TeamStart,
-  wrapText,
 } from "../host/teams.ts";
 import {
   HELM_ISSUER,
@@ -67,7 +70,6 @@ import {
   type InputOrigin,
   type ProfileLimit,
   type ProviderId,
-  type SetDeadlineCommand,
   type SetPinCommand,
   type SpareOfferCommand,
   type SpendSpareCommand,
@@ -119,6 +121,10 @@ export interface SparePolicyPort {
   ): Promise<void>;
   stopFamily(rootId: string): void;
   throttle(rootId: string, detail: string, auto: boolean): void;
+  /** Stops a family's turns and holds it (`DeadlinePolicy.hold`). */
+  holdFamily(rootId: string, detail: string): void;
+  /** Holds a root's family at its deadline now (`DeadlinePolicy.fire`). */
+  fireDeadline(root: StoredSession, detail: string): void;
   archive(sessionId: string, archived: boolean, issuedBy: string): void;
   enqueue(sessionId: string, fn: () => Promise<void>): Promise<void>;
   isHumanIssuer(issuedBy: string): boolean;
@@ -335,6 +341,12 @@ export class SparePolicy implements Policy {
           profile,
           title: `Spare quota: ${PROVIDERS[provider].label} until ${until}`,
           pin: { until: spare.resetsAt },
+          // Wrapped up at the cutoff and held at the reset, by the deadline.
+          untilReset: {
+            window: spare.window,
+            leadMs: 0,
+            wrapMs: spare.resetsAt - spare.cutoff,
+          },
           worktree: `spare/${stamp}-${
             profile.replace(/^~\//, "").replace(/[^A-Za-z0-9]+/g, "-")
               .replace(/^-+|-+$/g, "")
@@ -425,7 +437,10 @@ export class SparePolicy implements Policy {
       if (!step) continue;
       if (step.kind === "wrap") {
         this.#spareRuns.put({ ...run, wrappedAt: now });
-        for (const session of family) {
+        // A spender that carries the reset as its deadline is told to wrap
+        // up by it (src/policies/deadline.ts).
+        const told = root?.deadline?.reset !== undefined;
+        for (const session of told ? [] : family) {
           if (!this.#busy(session.status)) continue;
           this.#port.give(session, wrapUpText(run), {
             kind: "system",
@@ -442,26 +457,12 @@ export class SparePolicy implements Policy {
           endUtilization: limit?.utilization ?? null,
         });
         if (step.reason !== "finished" && working) {
-          this.#port.throttle(
-            run.rootId,
-            step.reason === "reset"
-              ? "the spare-quota run reached its account's reset"
-              : "the spare-quota run used what was spare",
-            true,
-          );
-          this.#port.stopFamily(run.rootId);
-          if (root && this.#busy(root.status)) {
-            this.#port.enqueue(
-              root.id,
-              () =>
-                this.#port.interrupt(root.id, HELM_ISSUER, {
-                  kind: "system",
-                  reason: "spare-quota",
-                }),
-            ).catch((error) =>
-              console.error("helm: stopping a spare-quota run failed", error)
-            );
-          }
+          const detail = step.reason === "reset"
+            ? "the spare-quota run reached its account's reset"
+            : "the spare-quota run used what was spare";
+          if (root?.deadline && root.deadline.firedAt === undefined) {
+            this.#port.fireDeadline(root, detail);
+          } else this.#port.holdFamily(run.rootId, detail);
         }
       }
       this.#notifySpareRuns();
@@ -517,27 +518,6 @@ export class SparePolicy implements Policy {
       status === "listening" || status === "starting";
   }
 
-  #holdFamily(rootId: string, detail: string): void {
-    const family = this.#port.familyOf(rootId);
-    if (!family.some((session) => this.#busy(session.status))) {
-      this.#port.throttle(rootId, detail, true);
-      return;
-    }
-    this.#port.throttle(rootId, detail, true);
-    this.#port.stopFamily(rootId);
-    const root = family[0];
-    if (root && root.id === rootId && this.#busy(root.status)) {
-      this.#port.enqueue(
-        root.id,
-        () =>
-          this.#port.interrupt(root.id, HELM_ISSUER, {
-            kind: "system",
-            reason: "deadline",
-          }),
-      ).catch((error) => console.error("helm: holding a family failed", error));
-    }
-  }
-
   liveTeams(): Team[] {
     const members = new Set(
       this.#port.store.listSessions().filter((session) => !session.archived)
@@ -546,6 +526,10 @@ export class SparePolicy implements Policy {
     return this.#teams.recent(50).filter((team) =>
       !team.ended && (team.queue.length > 0 || members.has(team.id))
     );
+  }
+
+  notifyTeams(): void {
+    this.#notifyTeams();
   }
 
   #notifyTeams(): void {
@@ -574,44 +558,6 @@ export class SparePolicy implements Policy {
     if (this.#port.isStopped()) return;
     const now = this.#port.now();
     let changed = false;
-    for (const root of this.#port.store.listSessions()) {
-      if (root.archived || root.parentId !== null) continue;
-      if (root.pin && root.pin.until !== null && root.pin.until <= now) {
-        this.#port.updateSession(root.id, { pin: null }, false);
-        changed = true;
-      }
-      const deadline = root.deadline;
-      if (!deadline) continue;
-      const step = deadlineStep(deadline, now);
-      if (step === "wrap") {
-        this.#port.updateSession(root.id, {
-          deadline: { ...deadline, wrappedAt: now },
-        }, false);
-        const text = wrapText(
-          new Date(deadline.at).toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-          }),
-        );
-        for (const session of this.#port.familyOf(root.id)) {
-          if (!this.#busy(session.status)) continue;
-          this.#port.give(session, text, {
-            kind: "system",
-            reason: "deadline",
-          }).catch((error) =>
-            console.error("helm: telling a family to wrap up failed", error)
-          );
-        }
-        changed = true;
-      } else if (step === "hold") {
-        this.#port.updateSession(root.id, {
-          deadline: { ...deadline, firedAt: now },
-        }, false);
-        this.#holdFamily(root.id, "its deadline came");
-        this.#offerItemHeld(root);
-        changed = true;
-      }
-    }
     this.#paceTeams(now);
     for (const team of this.#teams.recent(50)) {
       if (team.queue.length === 0) continue;
@@ -674,6 +620,7 @@ export class SparePolicy implements Policy {
           ...(start.worktree !== undefined ? { worktree: start.worktree } : {}),
           pin: { until: start.pinUntil },
           deadline: start.deadline,
+          ...(start.untilReset ? { untilReset: start.untilReset } : {}),
           teamId,
         },
         sessionId,
@@ -822,27 +769,6 @@ export class SparePolicy implements Policy {
     }, false);
     this.#notifyTeams();
     return { pinned: command.pinned };
-  }
-
-  setDeadline(command: SetDeadlineCommand): Record<string, unknown> {
-    if (!this.#port.isHumanIssuer(command.issuedBy)) {
-      throw new CommandError(
-        "not-the-user",
-        "Only the user sets a session's deadline.",
-      );
-    }
-    const session = this.#port.requireSession(command.sessionId);
-    if (session.parentId !== null) {
-      throw new CommandError(
-        "not-a-root",
-        "A deadline is kept on the session the family started from.",
-      );
-    }
-    this.#port.updateSession(session.id, {
-      deadline: command.at === null ? null : { at: command.at },
-    }, false);
-    this.#notifyTeams();
-    return { at: command.at };
   }
 
   offers(): SpareOffer[] {
@@ -1089,6 +1015,14 @@ export class SparePolicy implements Policy {
             profile,
             pinUntil: spare.cutoff,
             deadline: keepGoing ? null : spare.cutoff,
+            // Held at the cutoff before the account's reset, kept on that
+            // reset as it moves.
+            ...(keepGoing ? {} : {
+              untilReset: {
+                window: spare.window,
+                leadMs: SPARE_CUTOFF_MS[spare.window],
+              },
+            }),
             tag: dream.id,
           })),
         },
@@ -1132,7 +1066,11 @@ export class SparePolicy implements Policy {
     this.#port.notifyDreams();
   }
 
-  #offerItemHeld(root: StoredSession): void {
+  /**
+   * A team member held at its deadline: its dream goes back to open, with a
+   * note of where it got to. `DeadlinePolicy` tells of each hold.
+   */
+  itemHeld(root: StoredSession): void {
     if (!root.teamId) return;
     const run = this.#spareRuns.forTeam(root.teamId, true);
     const item = run?.items?.find((each) => each.sessionId === root.id);
@@ -1185,16 +1123,12 @@ export class SparePolicy implements Policy {
       for (const member of members) {
         if (member.archived) continue;
         if (member.deadline && member.deadline.firedAt === undefined) {
-          this.#port.updateSession(member.id, {
-            deadline: { ...member.deadline, firedAt: now },
-          }, false);
-          this.#holdFamily(
-            member.id,
+          this.#port.fireDeadline(
+            member,
             step.reason === "reset"
               ? "the spare-quota run reached its account's reset"
               : "the spare-quota run used what was spare",
           );
-          this.#offerItemHeld(member);
         } else if (member.pin) {
           this.#port.updateSession(member.id, { pin: null }, false);
         }

@@ -1100,6 +1100,11 @@ pre code {
   text-overflow: ellipsis;
 }
 
+/* "until reset" on a session marked to pause at its account's reset. */
+.session-meta > .reset-mark.held {
+  color: var(--waiting);
+}
+
 /*
  * A Needs you item's meta line: what it needs gives way first, so "in
  * <root>" stays readable at the end however long the need is.

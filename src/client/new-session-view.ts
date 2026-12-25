@@ -258,6 +258,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
     sandbox: ctx.draft("new:sandbox"),
     defaultSandbox: description.defaultSandbox,
     instructions,
+    untilReset: ctx.draft("new:untilReset"),
   });
   const advanced = html`
     ${keyed(
@@ -349,6 +350,13 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
           : html`<p class="hint">${provider.confinement}</p>`}
       `,
     )}
+    <label
+      class="check"
+      title="It works on what is left of its account's quota until the next reset (the window that resets soonest): told to wrap up 15 minutes before, then held with what it started until you write to it."
+    >
+      <input type="checkbox" name="untilReset" data-draft="new:untilReset">
+      Pause when its account's quota resets
+    </label>
     <details
       class="system-prompt"
       ?open="${typeof instructions === "string" &&

@@ -385,6 +385,9 @@ Deno.test("Start these starts exactly the ticked dreams, pinned to the account, 
     const bonus = members.find((each) => each.title === "Fold less")!;
     const keep = members.find((each) => each.title === "Schema parsing")!;
     assertEquals(bonus.deadline?.at, offer.cutoff);
+    // Kept on the account's reset, the cutoff before it.
+    assertEquals(bonus.deadline?.reset?.window, offer.window);
+    assert((bonus.deadline?.reset?.leadMs ?? 0) > 0);
     assertEquals(keep.deadline ?? null, null);
     const brief = JSON.stringify(
       h.driver.calls.filter((call) => call.id === bonus.id),

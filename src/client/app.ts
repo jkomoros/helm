@@ -343,6 +343,7 @@ import {
   spareMarkView,
   spareText,
 } from "./spare-mark.ts";
+import { pauseAtResetItems, resetChoices, resetMark } from "./reset-mark.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import {
   GROUP_LABEL,
@@ -3800,6 +3801,7 @@ export class HelmApp extends LitElement {
       mode: String(data.get("mode") ?? "") || undefined,
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
+      ...(data.get("untilReset") === "on" ? { untilReset: true } : {}),
       instructions: [STEWARD_BRIEF, ownInstructions].filter(Boolean).join(
         "\n\n",
       ),
@@ -5008,6 +5010,51 @@ export class HelmApp extends LitElement {
   #spareMarkOf = (sessionId: string) => this.#spareMark(sessionId);
 
   /** A session's spark, if it is spare-quota work. */
+  /** A root's "until reset" or "paused at reset", in its row's meta. */
+  #resetMark(session: SessionRecord): TemplateResult | typeof nothing {
+    const mark = resetMark(session, Date.now(), (ms) => clockWithDay(ms));
+    if (!mark) return nothing;
+    return html`
+      <span
+        class="reset-mark ${mark.held ? "held" : ""}"
+        title="${mark.title}"
+      >${mark.text} · </span>
+    `;
+  }
+
+  /**
+   * In Details: the family's "pause at reset", read from its root, with
+   * the button that sets it aside.
+   */
+  #resetLine(session: SessionRecord): TemplateResult | typeof nothing {
+    let root = session;
+    const seen = new Set<string>();
+    while (root.parentId !== null && !seen.has(root.id)) {
+      seen.add(root.id);
+      const parent = this.#sessions.get(root.parentId);
+      if (!parent) break;
+      root = parent;
+    }
+    const mark = resetMark(root, Date.now(), (ms) => clockWithDay(ms));
+    if (!mark) return nothing;
+    return html`<p class="muted reset-line" title="${mark.title}">
+      ${root.id === session.id ? "" : "Its family: "}${mark.text}
+      ${
+      mark.held || root.id !== session.id ? nothing : html`
+        <button
+          class="plain"
+          @click="${() =>
+            void this.#command({
+              kind: "set-deadline",
+              sessionId: root.id,
+              at: null,
+            })}"
+        >Keep going after the reset</button>
+      `
+    }
+    </p>`;
+  }
+
   #spareMark(sessionId: string): TemplateResult | typeof nothing {
     return spareMarkView(
       this.#spareMarks.get(sessionId),
@@ -5390,7 +5437,8 @@ export class HelmApp extends LitElement {
                                                   aria-hidden="true"
                                                 >${chip.text}</span></span>
                       `
-                      : nothing}${session.parked && session.parkedUntil
+                      : nothing}${this.#resetMark(session)}${session.parked &&
+                        session.parkedUntil
                       ? html`<span class="parked-until">until ${
                         parkedUntilLabel(session.parkedUntil)
                       } · </span>`
@@ -6664,6 +6712,23 @@ export class HelmApp extends LitElement {
           },
       );
     }
+    const pause = pauseAtResetItems(
+      session,
+      resetChoices(this.#limits, session.profile, Date.now()),
+      (ms) => clockWithDay(ms),
+      (window) =>
+        void this.#command(
+          window
+            ? {
+              kind: "set-deadline",
+              sessionId: session.id,
+              at: null,
+              reset: window,
+            }
+            : { kind: "set-deadline", sessionId: session.id, at: null },
+        ),
+    );
+    if (pause.length > 0) items.push({ kind: "separator" }, ...pause);
     this.#showMenu(
       items,
       at,
@@ -9840,6 +9905,7 @@ export class HelmApp extends LitElement {
           ${session.statusDetail
             ? html`<p class="muted">${session.statusDetail}</p>`
             : nothing}
+          ${this.#resetLine(session)}
           ${session.running.length > 0
             ? html`
               <h4>Running in the background</h4>

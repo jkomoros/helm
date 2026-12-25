@@ -374,7 +374,21 @@ export interface SessionDeadline {
   wrappedAt?: number;
   /** When helm stopped and held it: it fires once. */
   firedAt?: number;
+  /**
+   * Set: `at` is a reset of the family's account, not a fixed time. helm
+   * keeps `at` on `leadMs` before the next reset of `window` on the account
+   * the root runs on now, reading it from the usage figures until it comes,
+   * so it follows the family to another account and a reset that moves.
+   */
+  reset?: { window: ResetWindow; leadMs: number };
+  /** Told to wrap up this long before `at`; left out, `WRAP_MS`. */
+  wrapMs?: number;
+  /** Who set it: "user", "agent" (on the user's word) or "helm". */
+  setBy?: "user" | "agent" | "helm";
 }
+
+/** The windows a session may be held at the reset of. */
+export type ResetWindow = "five_hour" | "seven_day";
 
 /**
  * A session's request to be archived, while it is open. `to` is who decides:
@@ -2327,6 +2341,16 @@ export interface StartCommand extends CommandBase {
   pin?: { until: number | null };
   /** Wrap it up and hold it then, ms (§2). */
   deadline?: number | null;
+  /**
+   * Wrap it up and hold it at its account's next reset (§2): a window, or
+   * true for the one that resets soonest. `leadMs` holds it that long
+   * before the reset; `wrapMs` wraps it up that long before the hold. Takes
+   * the place of `deadline`.
+   */
+  untilReset?:
+    | boolean
+    | ResetWindow
+    | { window: ResetWindow | null; leadMs?: number; wrapMs?: number };
   /** The team it is listed and acted on with (§3). */
   teamId?: string;
   /**
@@ -3597,6 +3621,11 @@ export interface SetDeadlineCommand extends CommandBase {
   kind: "set-deadline";
   sessionId: string;
   at: number | null;
+  /**
+   * In place of `at`: hold it at its account's next reset of this window
+   * (true: the one that resets soonest).
+   */
+  reset?: ResetWindow | true;
 }
 
 /**

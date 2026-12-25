@@ -10,12 +10,19 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import type { SessionDeadline } from "./types.ts";
+import type { ResetWindow, SessionDeadline } from "./types.ts";
+import { WRAP_MS } from "../shared/reset-deadline.ts";
+
+export {
+  isResetWindow,
+  nextReset,
+  RESET_WINDOWS,
+  resetDeadline,
+  trackReset,
+  WRAP_MS,
+} from "../shared/reset-deadline.ts";
 
 const MINUTE = 60_000;
-
-/** A deadline's family is told to wrap up this long before it. */
-export const WRAP_MS = 15 * MINUTE;
 /** A queued start whose deadline is nearer than this is dropped. */
 export const QUEUE_LEAST_MS = 60 * MINUTE;
 /** At most this many sessions in one team. */
@@ -34,6 +41,11 @@ export interface TeamStart {
   pinUntil: number | null;
   /** Wrapped up and held then (ms); null: it carries on. */
   deadline: number | null;
+  /**
+   * Held at its account's reset instead, kept on it as it moves (the
+   * start's own `untilReset`); `deadline` is then the reset as it stood.
+   */
+  untilReset?: { window: ResetWindow; leadMs?: number; wrapMs?: number };
   /** What the start is for, for the layer that made it (a dream's id). */
   tag?: string;
 }
@@ -158,15 +170,20 @@ export function deadlineStep(
 ): "wrap" | "hold" | null {
   if (deadline.firedAt !== undefined) return null;
   if (now >= deadline.at) return "hold";
-  if (deadline.wrappedAt === undefined && now >= deadline.at - WRAP_MS) {
+  if (
+    deadline.wrappedAt === undefined &&
+    now >= deadline.at - (deadline.wrapMs ?? WRAP_MS)
+  ) {
     return "wrap";
   }
   return null;
 }
 
 /** The words helm puts into a family's working turns before its deadline. */
-export function wrapText(clock: string): string {
-  return `helm: this session's time ends at ${clock}, and helm stops it ` +
+export function wrapText(clock: string, atReset = false): string {
+  return `helm: this session's time ends at ${clock}` +
+    (atReset ? `, when its account's quota resets` : ``) +
+    `, and helm stops it ` +
     `then. Wrap up now: commit what you have to its branch and push it, ` +
     `write down where you got to (update_dream, if this is a dream's ` +
     `work), start nothing new, and end with your report.`;

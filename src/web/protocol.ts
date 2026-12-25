@@ -461,6 +461,15 @@ const templateFields = object<TemplateFields>({
 });
 
 const provider = optional(oneOf(PROVIDER_IDS));
+/** Held at its account's next reset: of a window, or true for the soonest. */
+const resetWindow: Schema<true | "five_hour" | "seven_day" | undefined> = {
+  parse: (value, path) =>
+    value === undefined || value === null || value === false
+      ? undefined
+      : value === true
+      ? true
+      : oneOf(["five_hour", "seven_day"]).parse(value, path),
+};
 
 type CommandKind = Command["kind"];
 /** A command's own fields: what the page sends besides `id` and `kind`. */
@@ -503,6 +512,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     // A team's start sets these (`start-team`, `spare-offer`); a page does not.
     pin: notFromSender,
     deadline: notFromSender,
+    untilReset: resetWindow,
     teamId: notFromSender,
     workspace: optional(text(64)),
   },
@@ -532,7 +542,11 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     pinned: bool,
     until: optional(positive),
   },
-  "set-deadline": { sessionId: SESSION_ID, at: nullable(positive) },
+  "set-deadline": {
+    sessionId: SESSION_ID,
+    at: nullable(positive),
+    reset: resetWindow,
+  },
   "save-template": {
     templateId: optional(text(100)),
     template: templateFields,

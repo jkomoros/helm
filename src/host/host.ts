@@ -185,6 +185,7 @@ import {
   isAccepted,
 } from "./dreams.ts";
 import { CommandError } from "./errors.ts";
+import { DeadlinePolicy } from "../policies/deadline.ts";
 import { SparePolicy } from "../policies/spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { AWAITING_KINDS, awaitingReplies } from "./awaiting-replies.ts";
@@ -586,6 +587,7 @@ import {
   type SaveDreamCommand,
   type SaveTemplateCommand,
   type SessionArtifacts,
+  type SessionDeadline,
   type SessionDetails,
   type SessionFilter,
   type SessionOverview,
@@ -1639,8 +1641,10 @@ export class AgentHost implements HostApi {
   #claims: ClaimsEngine;
   /** The backlog spare quota is spent on (docs/spare-quota.md). */
   #dreams: DreamBook;
-  /** Spare-quota runs, offers, teams, pins, deadlines and pacing policy. */
+  /** Spare-quota runs, offers, teams and pacing policy. */
   #spare: SparePolicy;
+  /** Pins and deadlines, at a time or at an account's reset. */
+  #deadlines: DeadlinePolicy;
   #redCi: RedCiWatch;
   /** The idle sweep: what to do with sessions long idle (idle-sweep.ts). */
   #idleSweep: IdleSweep;
@@ -1868,6 +1872,16 @@ export class AgentHost implements HostApi {
           kindOf: (sessionId) => this.#kindOf(this.#requireSession(sessionId)),
           setKind: (sessionId, kind) =>
             this.#setKind(sessionId, kind, "agent", `session:${sessionId}`),
+          pauseAtReset: (sessionId, window) => {
+            try {
+              return this.#deadlines.pauseAtReset(sessionId, window);
+            } catch (error) {
+              if (error instanceof CommandError) {
+                throw new BusError(error.message);
+              }
+              throw error;
+            }
+          },
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
           quiet: (sessionId) => this.#quietHolds(sessionId),
           draining: () => this.#draining,
@@ -2053,6 +2067,35 @@ export class AgentHost implements HostApi {
         if (this.#quiet.demo()) void this.#load?.tick().catch(() => {});
       },
     });
+    this.#deadlines = new DeadlinePolicy({
+      store: this.#store,
+      limits: () => this.#pool.limits(),
+      now: () => this.#now(),
+      isStopped: () => this.#stopped,
+      requireSession: (sessionId) => this.#requireSession(sessionId),
+      rootOf: (sessionId) => this.#rootOf(sessionId),
+      familyOf: (rootId) => {
+        const root = this.#store.session(rootId);
+        return [
+          ...(root ? [root] : []),
+          ...(this.#bus?.descendants(rootId) ?? []),
+        ];
+      },
+      updateSession: (sessionId, changes, touch) =>
+        this.#updateSession(sessionId, changes, touch),
+      give: (session, text, origin) => this.#give(session, text, origin),
+      interrupt: async (sessionId, issuedBy, origin) => {
+        await this.#interrupt(sessionId, issuedBy, origin);
+      },
+      stopFamily: (rootId, itself) => this.#stopFamily(rootId, itself),
+      throttle: (rootId, detail, auto) =>
+        this.#bus?.throttle(rootId, detail, auto),
+      enqueue: (sessionId, fn) => this.#enqueue(sessionId, fn),
+      isHumanIssuer: (issuedBy) =>
+        promptOrigin(issuedBy).kind === "human" &&
+        !issuedBy.startsWith("session:"),
+      changed: () => this.#spare.notifyTeams(),
+    });
     this.#spare = new SparePolicy({
       store: this.#store,
       pool: this.#pool,
@@ -2093,6 +2136,8 @@ export class AgentHost implements HostApi {
       stopFamily: (rootId) => this.#stopFamily(rootId),
       throttle: (rootId, detail, auto) =>
         this.#bus?.throttle(rootId, detail, auto),
+      holdFamily: (rootId, detail) => this.#deadlines.hold(rootId, detail),
+      fireDeadline: (root, detail) => this.#deadlines.fire(root, detail),
       archive: (sessionId, archived, issuedBy) =>
         this.#archive(sessionId, archived, issuedBy),
       enqueue: (sessionId, fn) => this.#enqueue(sessionId, fn),
@@ -2100,6 +2145,7 @@ export class AgentHost implements HostApi {
         promptOrigin(issuedBy).kind === "human" &&
         !issuedBy.startsWith("session:"),
     });
+    this.#deadlines.onHeld((root) => this.#spare.itemHeld(root));
     this.#redCi = new RedCiWatch({
       db: options.store.database,
       run: this.#git,
@@ -2764,6 +2810,7 @@ export class AgentHost implements HostApi {
         run: () => this.lookAtWatched(),
       },
       ...this.#spare.periodic(),
+      ...this.#deadlines.periodic(),
     ]));
   }
 
@@ -6639,7 +6686,7 @@ export class AgentHost implements HostApi {
         await Promise.resolve(this.#spare.setPin(command)))();
     } else if (command.kind === "set-deadline") {
       outcome = (async () =>
-        await Promise.resolve(this.#spare.setDeadline(command)))();
+        await Promise.resolve(this.#deadlines.setDeadline(command)))();
     } else if (command.kind === "set-spare-auto") {
       // Belongs to no session: the user's switch.
       outcome = (async () => {
@@ -7070,8 +7117,38 @@ export class AgentHost implements HostApi {
     this.#spare.checkSpareRuns();
   }
 
+  /**
+   * A new root's deadline: at its account's reset (`untilReset`), else at a
+   * time. A reset the account has said nothing of falls back to the time,
+   * if one was given; with none, the start is refused.
+   */
+  #startDeadline(
+    command: StartCommand,
+    profile: string,
+  ): SessionDeadline | null {
+    const fixed: SessionDeadline | null = typeof command.deadline === "number"
+      ? { at: command.deadline }
+      : null;
+    if (!command.untilReset) return fixed;
+    try {
+      return this.#deadlines.forReset(
+        command.untilReset,
+        profile,
+        command.issuedBy.startsWith("session:")
+          ? "agent"
+          : promptOrigin(command.issuedBy).kind === "human"
+          ? "user"
+          : "helm",
+      );
+    } catch (error) {
+      if (fixed) return fixed;
+      throw error;
+    }
+  }
+
   /** Runs one teams & deadlines pass (also called by tests). */
   checkTeams(): void {
+    this.#deadlines.check();
     this.#spare.checkTeams();
   }
 
@@ -7408,6 +7485,7 @@ export class AgentHost implements HostApi {
           );
         }
         this.#bus?.refill(sessionId, command.issuedBy);
+        this.#deadlines.userSpoke(sessionId);
         return Promise.resolve({});
       }
       case "answer-burn": {
@@ -9571,12 +9649,13 @@ export class AgentHost implements HostApi {
         ? command.templateId
         : null,
       workspace,
+      // A sub-agent may be held at its account's reset with what it starts,
+      // apart from its family (the agent's `untilReset`).
+      ...(spawn ? { deadline: this.#startDeadline(command, profile) } : {}),
       // A root's own; a child reads its root's (docs/session-groups.md).
       ...(spawn ? {} : {
         pin: command.pin ? { profile, until: command.pin.until } : null,
-        deadline: typeof command.deadline === "number"
-          ? { at: command.deadline }
-          : null,
+        deadline: this.#startDeadline(command, profile),
         teamId: command.teamId && this.#spare.hasTeam(command.teamId)
           ? command.teamId
           : null,
@@ -9938,6 +10017,7 @@ export class AgentHost implements HostApi {
           model,
           title: request.title,
           ...(request.worktree ? { worktree: request.worktree } : {}),
+          ...(request.untilReset ? { untilReset: request.untilReset } : {}),
         },
         sessionId,
         null,
@@ -10014,6 +10094,9 @@ export class AgentHost implements HostApi {
     // The user's own "land it" in a spare-quota run accepts its items.
     if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
       this.#spare.acceptOnWord(sessionId, typed ?? text);
+      // Writing to a session held at its deadline lifts the hold (a root's
+      // throttle, by the bus): the deadline is done with.
+      this.#deadlines.userSpoke(sessionId);
     }
     // An Approve card stands until answered from its card: the agent is
     // told when a message is not that answer, and when the user took the

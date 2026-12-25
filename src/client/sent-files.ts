@@ -26,7 +26,7 @@ export function sentFilesView(files: SentFile[]): TemplateResult {
       }
       return html`
         <a href="${href}" target="_blank" rel="noopener" title="${name}">
-          <img src="${href}" alt="${name}" loading="lazy">
+          <img src="${href}" alt="${name}" loading="lazy" data-preview>
         </a>
       `;
     })

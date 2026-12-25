@@ -37,6 +37,7 @@ import {
   wholeModelPath,
 } from "../host/model-paths.ts";
 import { iconMarkup } from "./icons.ts";
+import { PREVIEW } from "./image-preview.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
 // Bold around an italic that ends in punctuation, as in `**a *b `c`*, d.**`,
@@ -108,6 +109,7 @@ function addImages(root: Element, session: string, doc: Document) {
     img.src = href;
     img.alt = alt;
     img.loading = "lazy";
+    img.setAttribute(PREVIEW, "");
     link.append(img);
     return link;
   };

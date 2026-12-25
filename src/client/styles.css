@@ -11317,3 +11317,76 @@ helm-quick-pass-strip[hidden] {
   font-size: 12.5px;
   margin: 4px 0;
 }
+
+/*
+ * A thumbnail seen large (image-preview.ts): beside it on a hover, which the
+ * pointer passes through, or full-screen on a long press, closed by a tap.
+ */
+img[data-preview] {
+  /* iOS's own long-press menu would cover the preview. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Nor may a drag lift it out mid-press; with a mouse it still drags. */
+@media (hover: none) {
+  img[data-preview] {
+    -webkit-user-drag: none;
+  }
+}
+
+.attachments img[data-preview] {
+  cursor: zoom-in;
+}
+
+.image-preview {
+  position: fixed;
+  z-index: 100;
+  pointer-events: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--raised);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 0.35);
+}
+
+.image-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.image-preview-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: max(12px, env(safe-area-inset-top)) max(12px,
+    env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgb(0 0 0 / 0.88);
+  cursor: zoom-out;
+  outline: none;
+}
+
+.image-preview-sheet img {
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.image-preview-caption {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #ddd;
+  font-size: 13px;
+}

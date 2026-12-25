@@ -59,7 +59,7 @@ function chip(file: Attachment, from: Attachments): TemplateResult {
   return html`
     <li>
       ${file.url.startsWith("data:image/")
-        ? html`<img src="${file.url}" alt="">`
+        ? html`<img src="${file.url}" alt="${file.name}" data-preview>`
         : nothing}
       <span title="${file.name}">${file.name}</span>
       <button

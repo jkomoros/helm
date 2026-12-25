@@ -55,7 +55,8 @@ export interface DeadlinePolicyPort {
     issuedBy: string,
     origin: InputOrigin,
   ): Promise<void>;
-  stopFamily(rootId: string): void;
+  /** Stops what is below a session; `itself`: a sub-agent's own turn too. */
+  stopFamily(sessionId: string, itself?: boolean): void;
   throttle(rootId: string, detail: string, auto: boolean): void;
   enqueue(sessionId: string, fn: () => Promise<void>): Promise<void>;
   isHumanIssuer(issuedBy: string): boolean;
@@ -105,9 +106,14 @@ export class DeadlinePolicy implements Policy {
     const now = this.#port.now();
     let limits: ProfileLimit[] | null = null;
     let changed = false;
+    // A root's deadline holds its family; a sub-agent's, it and what it
+    // started.
     for (const root of this.#port.store.listSessions()) {
-      if (root.archived || root.parentId !== null) continue;
-      if (root.pin && root.pin.until !== null && root.pin.until <= now) {
+      if (root.archived) continue;
+      if (
+        root.parentId === null && root.pin && root.pin.until !== null &&
+        root.pin.until <= now
+      ) {
         this.#port.updateSession(root.id, { pin: null }, false);
         changed = true;
       }
@@ -176,8 +182,16 @@ export class DeadlinePolicy implements Policy {
     }
   }
 
-  /** Stops a family's turns and holds its spawns and wakes. */
+  /**
+   * Stops a family's turns and holds its spawns and wakes. A sub-agent's:
+   * its turn and those below it, and the bus wakes none of them until the
+   * user writes to it (`Bus`, by its fired deadline).
+   */
   hold(rootId: string, detail: string): void {
+    if (this.#port.store.session(rootId)?.parentId) {
+      this.#port.stopFamily(rootId, true);
+      return;
+    }
     const family = this.#port.familyOf(rootId);
     this.#port.throttle(rootId, detail, true);
     if (!family.some((session) => busy(session.status))) return;
@@ -270,16 +284,16 @@ export class DeadlinePolicy implements Policy {
   }
 
   /**
-   * A session, on the user's word, holds its family at its account's next
-   * reset. Only ever narrows: a deadline already there that comes sooner
+   * A session, on the user's word, holds itself and what it starts at its
+   * account's next reset. Only ever narrows: a deadline already there that comes sooner
    * stands, and none is cleared this way.
    */
   pauseAtReset(
     sessionId: string,
     window: ResetWindow | null,
   ): { at: number; window: ResetWindow; kept: boolean } {
-    const rootId = this.#port.rootOf(sessionId);
-    const root = this.#port.requireSession(rootId);
+    // Its own: a root's holds its family, a sub-agent's it and below.
+    const root = this.#port.requireSession(sessionId);
     const deadline = this.forReset(
       window ?? true,
       root.profile,
@@ -301,13 +315,13 @@ export class DeadlinePolicy implements Policy {
   }
 
   /**
-   * The user spoke to a family held at its deadline: the hold is lifted by
+   * The user wrote to a session held at its deadline: the hold is lifted by
    * that, so the deadline that fired is done with.
    */
   userSpoke(sessionId: string): void {
-    const root = this.#port.store.session(this.#port.rootOf(sessionId));
-    if (root?.deadline?.firedAt === undefined) return;
-    this.#port.updateSession(root.id, { deadline: null }, false);
+    const session = this.#port.store.session(sessionId);
+    if (session?.deadline?.firedAt === undefined) return;
+    this.#port.updateSession(session.id, { deadline: null }, false);
     this.#port.changed();
   }
 }

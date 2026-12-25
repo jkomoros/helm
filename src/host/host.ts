@@ -1872,6 +1872,16 @@ export class AgentHost implements HostApi {
           kindOf: (sessionId) => this.#kindOf(this.#requireSession(sessionId)),
           setKind: (sessionId, kind) =>
             this.#setKind(sessionId, kind, "agent", `session:${sessionId}`),
+          pauseAtReset: (sessionId, window) => {
+            try {
+              return this.#deadlines.pauseAtReset(sessionId, window);
+            } catch (error) {
+              if (error instanceof CommandError) {
+                throw new BusError(error.message);
+              }
+              throw error;
+            }
+          },
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
           quiet: (sessionId) => this.#quietHolds(sessionId),
           draining: () => this.#draining,
@@ -2077,7 +2087,7 @@ export class AgentHost implements HostApi {
       interrupt: async (sessionId, issuedBy, origin) => {
         await this.#interrupt(sessionId, issuedBy, origin);
       },
-      stopFamily: (rootId) => this.#stopFamily(rootId),
+      stopFamily: (rootId, itself) => this.#stopFamily(rootId, itself),
       throttle: (rootId, detail, auto) =>
         this.#bus?.throttle(rootId, detail, auto),
       enqueue: (sessionId, fn) => this.#enqueue(sessionId, fn),
@@ -7124,8 +7134,9 @@ export class AgentHost implements HostApi {
       return this.#deadlines.forReset(
         command.untilReset,
         profile,
-        promptOrigin(command.issuedBy).kind === "human" &&
-          !command.issuedBy.startsWith("session:")
+        command.issuedBy.startsWith("session:")
+          ? "agent"
+          : promptOrigin(command.issuedBy).kind === "human"
           ? "user"
           : "helm",
       );
@@ -9638,6 +9649,9 @@ export class AgentHost implements HostApi {
         ? command.templateId
         : null,
       workspace,
+      // A sub-agent may be held at its account's reset with what it starts,
+      // apart from its family (the agent's `untilReset`).
+      ...(spawn ? { deadline: this.#startDeadline(command, profile) } : {}),
       // A root's own; a child reads its root's (docs/session-groups.md).
       ...(spawn ? {} : {
         pin: command.pin ? { profile, until: command.pin.until } : null,
@@ -10003,6 +10017,7 @@ export class AgentHost implements HostApi {
           model,
           title: request.title,
           ...(request.worktree ? { worktree: request.worktree } : {}),
+          ...(request.untilReset ? { untilReset: request.untilReset } : {}),
         },
         sessionId,
         null,
@@ -10079,8 +10094,9 @@ export class AgentHost implements HostApi {
     // The user's own "land it" in a spare-quota run accepts its items.
     if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
       this.#spare.acceptOnWord(sessionId, typed ?? text);
-      // Typing to a root lifts the hold its deadline put on it: done with.
-      if (session.parentId === null) this.#deadlines.userSpoke(sessionId);
+      // Writing to a session held at its deadline lifts the hold (a root's
+      // throttle, by the bus): the deadline is done with.
+      this.#deadlines.userSpoke(sessionId);
     }
     // An Approve card stands until answered from its card: the agent is
     // told when a message is not that answer, and when the user took the

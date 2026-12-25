@@ -293,6 +293,8 @@ export function stepOf(
       };
     case "set_goal":
       return { text: "set its goal", sort: "goal" };
+    case "pause_at_reset":
+      return { text: "marked itself to pause at the reset", sort: "mark" };
     case "note_assumption":
       return { text: "noted an assumption", sort: "mark" };
     case "set_status_board":

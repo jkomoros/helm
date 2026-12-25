@@ -545,3 +545,115 @@ Deno.test("only the user sets a reset deadline, on a root, and only on a window 
     h.app.remove();
   }
 });
+
+Deno.test("pause_at_reset: a session marks itself on the user's word; it only narrows", async () => {
+  const h = await teamHost();
+  try {
+    const started = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: "use what's left before the reset",
+      profile: "~/.claude-a",
+      worktree: "self-mark",
+    });
+    const rootId = started.sessionId!;
+    await settle();
+    const none = await h.driver.tool(rootId, "pause_at_reset", {
+      window: "five_hour",
+    });
+    assert(none.isError, "no 5-hour figures for the account");
+    const bad = await h.driver.tool(rootId, "pause_at_reset", {
+      window: "fortnight",
+    });
+    assert(bad.isError);
+    const set = await h.driver.tool(rootId, "pause_at_reset", {});
+    assertEquals(set.isError, false, set.text);
+    assertStringIncludes(set.text, "weekly quota resets");
+    assertEquals(h.session(rootId).deadline?.at, NOW + 100 * HOUR);
+    assertEquals(h.session(rootId).deadline?.setBy, "agent");
+    // A sooner deadline the user set stands.
+    await h.execute({
+      kind: "set-deadline",
+      sessionId: rootId,
+      at: NOW + HOUR,
+    });
+    const again = await h.driver.tool(rootId, "pause_at_reset", {});
+    assertStringIncludes(again.text, "nothing changed");
+    assertEquals(h.session(rootId).deadline?.at, NOW + HOUR);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("spawn_session untilReset: the sub-agent is held at its account's reset, apart from its family, until the user writes to it", async () => {
+  const h = await teamHost();
+  try {
+    for (const profile of ["~/.claude-a", "~/.claude-b"]) {
+      h.store.writeLimit({
+        profile,
+        window: "five_hour",
+        status: "allowed",
+        utilization: 0.2,
+        resetsAt: (NOW + 2 * HOUR) / 1000,
+      });
+    }
+    const started = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      prompt: "work",
+      worktree: "parent",
+    });
+    const rootId = started.sessionId!;
+    await settle();
+    const refused = await h.driver.tool(rootId, "spawn_session", {
+      prompt: "help",
+      untilReset: "fortnight",
+    });
+    assert(refused.isError);
+    const spawned = await h.driver.tool(rootId, "spawn_session", {
+      prompt: "help",
+      worktree: "child-reset",
+      untilReset: "soonest",
+    });
+    assertEquals(spawned.isError, false, spawned.text);
+    await settle();
+    const child = () =>
+      h.host.listSessions().find((each) => each.parentId === rootId)!;
+    assertEquals(child().deadline?.at, NOW + 2 * HOUR);
+    assertEquals(child().deadline?.setBy, "agent");
+    assertEquals(h.session(rootId).deadline ?? null, null);
+
+    h.clock.now = NOW + 2 * HOUR + 1;
+    h.host.checkTeams();
+    await settle();
+    assert(child().deadline?.firedAt !== undefined);
+    assert(
+      h.driver.calls.some((call) =>
+        call.method === "cancel" && call.id === child().id
+      ),
+      "the sub-agent's turn was stopped",
+    );
+    // Its parent is not held, and cannot wake it.
+    assertEquals(h.session(rootId).burn?.throttled ?? false, false);
+    h.driver.emit(child().id, claudeEvents.result());
+    await settle();
+    const woken = await h.driver.tool(rootId, "send_message", {
+      to: child().id,
+      text: "go on",
+    });
+    assert(woken.isError, woken.text);
+    assertStringIncludes(woken.text, "only the user starts it again");
+    // The user can.
+    const typed = await h.execute({
+      kind: "prompt",
+      sessionId: child().id,
+      text: "carry on",
+    });
+    assertEquals(typed.status, "succeeded", JSON.stringify(typed));
+    assertEquals(child().deadline ?? null, null);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});

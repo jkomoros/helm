@@ -134,6 +134,7 @@ import {
   tokenOfIssuer,
   workspaceOf,
 } from "./types.ts";
+import { clockWithDay } from "../shared/park-time.ts";
 
 export interface BusConfig extends BurnThresholds {
   /** Off: sessions get no bus tools and keep the provider's sub-agents. */
@@ -249,6 +250,11 @@ export const COORDINATOR_RELEASE = "coordinator-release";
 /** What a child is started with, beyond what it takes from its parent. */
 export interface SpawnRequest {
   parent: StoredSession;
+  /**
+   * Held at its account's next reset of this window (true: the soonest),
+   * with what it starts: the agent's `untilReset`, on the user's word.
+   */
+  untilReset?: "five_hour" | "seven_day" | true;
   messageId: string;
   prompt: string;
   /** Already resolved and checked against the parent's. */
@@ -397,6 +403,15 @@ export interface BusPort {
    * what the agent is told of the new kind.
    */
   setKind?(sessionId: string, kind: SessionKind): string;
+  /**
+   * Holds a session, and what it starts, at its account's next reset of a
+   * window (null: the soonest): `DeadlinePolicy.pauseAtReset`. Left out,
+   * deadlines are not kept here.
+   */
+  pauseAtReset?(
+    sessionId: string,
+    window: "five_hour" | "seven_day" | null,
+  ): { at: number; window: string; kept: boolean };
   /**
    * A parked or throttled family was let go on: by the user's refill, their
    * typing to its root, or a detach. Left out, nothing more happens.
@@ -1667,6 +1682,17 @@ export class Bus {
               "you, and you cannot message, wait for or stop it.",
             optional: true,
           },
+          untilReset: {
+            type: "string",
+            description: '"soonest", "five_hour" or "seven_day": helm ' +
+              "holds the session, and what it starts, when its account's " +
+              "quota next resets (that window's reset; soonest: whichever " +
+              "comes first), after telling it to wrap up 15 minutes " +
+              "before. So it spends what is left of the window and nothing " +
+              "of the next. Only when the user's words ask for it (\"use " +
+              "what's left before the reset\"); never on your own judgment.",
+            optional: true,
+          },
           name: {
             type: "string",
             description: "A short title for the session, shown to the user.",
@@ -2454,6 +2480,26 @@ export class Bus {
         (args) => this.#setGoal(sessionId, args),
       ),
       tool(
+        "pause_at_reset",
+        "Marks this session to pause when its account's quota next resets: " +
+          "helm tells it (and what it started) to wrap up 15 minutes " +
+          "before the reset, then holds it at the reset until the user " +
+          "writes to it, so it spends what is left of the window and " +
+          "nothing of the next. It follows the session to another account. " +
+          "Call it only when the user's own words ask for it (\"just use " +
+          'what\'s left before the reset", "stop when the quota ' +
+          'resets"), never on your own judgment. Only the user clears it.',
+        {
+          window: {
+            type: "string",
+            description: '"five_hour" or "seven_day": the reset of that ' +
+              "window. Left out, whichever resets soonest.",
+            optional: true,
+          },
+        },
+        (args) => this.#pauseAtReset(sessionId, args),
+      ),
+      tool(
         "rename_session",
         "Renames this session, the one you are in, in the user's sidebar. " +
           "Use it only when its title is wrong or too ambiguous for what " +
@@ -2565,6 +2611,20 @@ export class Bus {
     }
     this.#requireChildRoom(parent, sessions);
     this.#requireUnthrottled(parent, sessions);
+    this.#requireNotHeldAtDeadline(parent, sessions, "this session");
+    const untilReset = args.untilReset === true ||
+        args.untilReset === "true" || args.untilReset === "soonest"
+      ? true as const
+      : args.untilReset === "five_hour" || args.untilReset === "seven_day"
+      ? args.untilReset
+      : args.untilReset === undefined || args.untilReset === false ||
+          args.untilReset === "false"
+      ? undefined
+      : (() => {
+        throw new BusError(
+          `untilReset is "soonest", "five_hour" or "seven_day".`,
+        );
+      })();
     const root = this.#root(parent, sessions);
     const since = this.#now() - 3_600_000;
     const recent = sessions.filter((session) =>
@@ -2638,6 +2698,7 @@ export class Bus {
         ...(providerNamed ? { providerNamed } : {}),
         ...(proposed ? { proposed } : {}),
         ...(topLevel ? { topLevel: true as const } : {}),
+        ...(untilReset ? { untilReset } : {}),
       });
     } finally {
       const held = (this.#spawning.get(parent.id) ?? 1) - 1;
@@ -2844,6 +2905,11 @@ export class Bus {
       throw new BusError(`session ${label(target)} is archived.`);
     }
     if (relation === "peer") this.#requirePeer(caller, target);
+    this.#requireNotHeldAtDeadline(
+      target,
+      this.#port.store.listSessions(),
+      label(target),
+    );
     const urgent = args.interrupt === true || args.interrupt === "true";
     // A child takes its parent's reach at the spawn, and either may have
     // been changed by the user since. A session never directs one that may
@@ -4096,6 +4162,34 @@ export class Bus {
     this.#port.append([[caller.id, goalEvent(native)]]);
     return (before ? "Goal updated" : "Goal set") +
       ". The user sees it at the top of your overview.";
+  }
+
+  /** An agent marks its session to pause at its account's reset. */
+  #pauseAtReset(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    if (!this.#port.pauseAtReset) {
+      throw new BusError("deadlines are not kept here.");
+    }
+    const window = args.window === undefined || args.window === "" ||
+        args.window === "soonest"
+      ? null
+      : args.window === "five_hour" || args.window === "seven_day"
+      ? args.window
+      : (() => {
+        throw new BusError('window is "five_hour" or "seven_day".');
+      })();
+    const { at, window: held, kept } = this.#port.pauseAtReset(
+      caller.id,
+      window,
+    );
+    const when = clockWithDay(at, this.#now(), "en-US");
+    const name = held === "five_hour" ? "5-hour" : "weekly";
+    return kept
+      ? `This session is held at ${when} already, before that reset; ` +
+        `nothing changed.`
+      : `helm holds this session, and what it starts, at ${when}, when its ` +
+        `account's ${name} quota resets, and tells it to wrap up 15 ` +
+        `minutes before. The user sees it on its row, and can clear it.`;
   }
 
   /** An agent sets its own session's kind, once, early (`kinds.ts`). */
@@ -5839,6 +5933,29 @@ export class Bus {
   #isParked(root: StoredSession): boolean {
     const { parked, refilled } = this.#port.store.busBurnState(root.id);
     return (parked?.seq ?? 0) > (refilled?.seq ?? 0);
+  }
+
+  /**
+   * Refuses to wake or start work under a sub-agent held at its deadline
+   * (its account's reset): only the user starts it again, by writing to it.
+   * A root's hold is the family's throttle, lifted as that is.
+   */
+  #requireNotHeldAtDeadline(
+    session: StoredSession,
+    sessions: StoredSession[],
+    who: string,
+  ): void {
+    const held = this.#lineage(session, sessions).find((each) =>
+      each.parentId !== null && each.deadline?.firedAt !== undefined
+    );
+    if (!held) return;
+    throw new BusError(
+      `${
+        held.id === session.id ? who : `${label(held)}, above ${who},`
+      } is paused: it was marked to stop when its account's quota reset, ` +
+        `and only the user starts it again. Finish with what you have, ` +
+        `saying what is left.`,
+    );
   }
 
   /** Refuses a spawn in a family the user or the burn watch throttled. */

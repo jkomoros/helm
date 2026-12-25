@@ -67,7 +67,8 @@ From reading `src/client`:
   sends. The new session prompt starts on ⌘/Ctrl-Return. Another sub-agent is
   making ⌘↵ send everywhere, including the Claims box.
 - The rename fields (pane head and sidebar row) take Enter to save and Escape to
-  cancel.
+  cancel. Opened with a click, leaving the field saves too; opened with `t`, it
+  does not.
 - A held card (`held-view.ts`) can take focus. Enter on the card allows; Escape
   moves focus to Deny.
 - `context-menu.ts` has full arrow-key navigation: ↑ ↓ Home End → ← Enter Space
@@ -156,7 +157,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | **`⇧B`** | Park for a while: opens the menu on "Park for" (30 min, 1 hour, 5 hours, 1 day, 1 week) | Arrows and Enter pick one. See docs/parking.md, "Park for a while"                                                            |
 | **`z`**  | Undo the last archive, park or read-state change                                        | Only within the toast's life (8 s)                                                                                            |
 | **`.`**  | Open its session menu                                                                   | Everything else (mode, model, account, directory, show under, machines, copy ID…) is reached here, with the menu's arrow keys |
-| `t`      | Rename (edit its title)                                                                 | Esc cancels, as today                                                                                                         |
+| `t`      | Rename (edit its title)                                                                 | Enter saves; Esc or clicking away cancels, so a sentence begun outside the composer cannot become the title                   |
 | `v`      | Toggle Overview / Chat                                                                  | —                                                                                                                             |
 | `i`      | Details rail                                                                            | —                                                                                                                             |
 | **`u`**  | Mark unread / read (a toggle)                                                           | Undo with `z`. Bare, as it is common; "back to the list" is `g l`                                                             |

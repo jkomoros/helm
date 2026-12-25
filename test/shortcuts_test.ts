@@ -13,6 +13,7 @@ import {
   match,
   nextNeeding,
   nextQueue,
+  renameResult,
   type Scope,
   SEQUENCE_MS,
   SHORTCUTS,
@@ -395,4 +396,18 @@ Deno.test("on Claims' Next, its keys win over the page's", () => {
   assertEquals(match(state(), press("x")), { run: "answer-no" });
   // Typing in a card's note box, none fires.
   assertEquals(match({ ...claims, typing: true }, press("y")), null);
+});
+
+Deno.test("a rename opened by `t` saves on Enter only, so typing past it cannot", () => {
+  // `t` then the rest of a sentence, then a click into the composer.
+  assertEquals(renameResult("key", "blur", "he pas", "Fix the build"), null);
+  assertEquals(renameResult("key", "escape", "New name", "Old"), null);
+  assertEquals(renameResult("key", "enter", " New name ", "Old"), "New name");
+  // A click on the title is a deliberate edit: leaving the field saves it.
+  assertEquals(renameResult("pointer", "blur", "New name", "Old"), "New name");
+  assertEquals(renameResult("pointer", "enter", "New name", "Old"), "New name");
+  assertEquals(renameResult("pointer", "escape", "New name", "Old"), null);
+  // Nothing to save: empty, or unchanged.
+  assertEquals(renameResult("pointer", "blur", "  ", "Old"), null);
+  assertEquals(renameResult("key", "enter", "Old", "Old"), null);
 });

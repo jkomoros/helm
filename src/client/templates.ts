@@ -42,8 +42,9 @@ function readUndo(value: DraftValue | undefined): Undo {
 
 /**
  * What picking `template` (or none, for null) writes to the form's drafts.
- * A field the template leaves null keeps what the form has. `provider` and
- * `profile` are the ones the form will show once it is picked. The prompt
+ * A field the template leaves null keeps what the form has. `provider` is
+ * the agent the form will show once it is picked; the model is the form's,
+ * whatever profile shows it (`formModel`). The prompt
  * the human typed stays, after the template's own; the one a template
  * picked before put there goes.
  *
@@ -55,7 +56,6 @@ function readUndo(value: DraftValue | undefined): Undo {
 export function templateDrafts(
   template: SessionTemplate | null,
   provider: ProviderId,
-  profile: string,
   typed: string,
   previous: SessionTemplate | null,
   get: (key: string) => DraftValue | undefined = () => undefined,
@@ -92,7 +92,7 @@ export function templateDrafts(
   if (template.cwd) put("new:cwd", template.cwd);
   if (template.provider) put("new:provider", template.provider);
   if (template.profile) put(`new:profile:${provider}`, template.profile);
-  if (template.model) put(`new:model:${profile}`, template.model);
+  if (template.model) put("new:model", template.model);
   if (template.mode) put(`new:mode:${provider}`, template.mode);
   if (template.sandbox !== null) put("new:sandbox", template.sandbox);
   set.push([TEMPLATE_UNDO, JSON.stringify(undo)]);

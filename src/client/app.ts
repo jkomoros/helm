@@ -103,6 +103,7 @@ import {
   splitPulls,
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
+import { formModel } from "./form-model.ts";
 import {
   formTemplate,
   matchModel,
@@ -7370,6 +7371,10 @@ export class HelmApp extends LitElement {
         this.#newProfile = profile;
         this.requestUpdate();
       },
+      setModel: (model) => {
+        this.#drafts.set("new:model", model);
+        this.requestUpdate();
+      },
       pickProvider: (id) => {
         this.#newProvider = this.#providerOf(id)?.id ?? null;
         this.#drafts.set("new:provider", id);
@@ -7646,7 +7651,6 @@ export class HelmApp extends LitElement {
     const changes = templateDrafts(
       template && { ...template, model },
       provider.id,
-      profile,
       typed,
       this.#pickedTemplate(),
       (key) => this.#drafts.get(key),
@@ -8470,10 +8474,7 @@ export class HelmApp extends LitElement {
     const first = pick(false);
     if (!first) return null;
     const models = this.#description?.models[first.profile] ?? [];
-    const drafted = this.#drafts.get(`new:model:${first.profile}`);
-    const model = typeof drafted === "string" && drafted
-      ? drafted
-      : models.find((each) => each.default)?.id;
+    const model = formModel(models, this.#drafts.get("new:model")).id;
     // Every account refusing that model: the form still shows one.
     return this.#topTier(model, models) ? pick(true) ?? first : first;
   }

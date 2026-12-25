@@ -21,6 +21,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { validBranchName } from "../branch-name.ts";
 import { within } from "./guard.ts";
+import { held } from "./loop-watch.ts";
 
 export type CwdHeal =
   /** It is there; nothing was done. */
@@ -31,12 +32,16 @@ export type CwdHeal =
   | { kind: "lost"; why: string };
 
 function git(dir: string, args: string[]): string | null {
-  const { success, stdout } = new Deno.Command("git", {
-    args: ["-C", dir, ...args],
-    stdout: "piped",
-    stderr: "null",
-    env: { GIT_TERMINAL_PROMPT: "0" },
-  }).outputSync();
+  const { success, stdout } = held(
+    `git ${args[0]} in ${dir}`,
+    () =>
+      new Deno.Command("git", {
+        args: ["-C", dir, ...args],
+        stdout: "piped",
+        stderr: "null",
+        env: { GIT_TERMINAL_PROMPT: "0" },
+      }).outputSync(),
+  );
   return success ? new TextDecoder().decode(stdout).trim() : null;
 }
 

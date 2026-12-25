@@ -207,6 +207,18 @@ export async function rig(options: Options = {}) {
   };
 }
 
+/**
+ * Waits for what takes real time, such as git making a worktree for a
+ * session helm starts by itself: until `done`, or fails after `ms`.
+ */
+export async function until(done: () => boolean, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error("waited too long");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 /** Lets queued deliveries run. */
 export async function settle() {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));

@@ -65,6 +65,8 @@ import {
 
 const MAX_BUFFERED_BYTES = 8_000_000;
 const MAX_BODY_BYTES = 1_048_576;
+/** The longest a change to needs or the pool waits, gathered with any after. */
+const PUSH_COALESCE_MS = 100;
 const DEFAULT_EVENTS_LIMIT = 200;
 const MAX_EVENTS_LIMIT = 500;
 const VALID_CHANNELS = new Set<ApiV1Channel>(["sessions", "needs", "pool"]);
@@ -251,6 +253,28 @@ export function createApiV1Handler(options: ApiV1Options) {
     }
   };
 
+  // Needs and the pool are worked out from every session helm has, so they
+  // are sent at most once per PUSH_COALESCE_MS, not on each notification: a
+  // busy helm notifies many times a second, and working them out each time
+  // held the event loop (docs/perf.md, 2026-12-25).
+  let pushTimer: ReturnType<typeof setTimeout> | undefined;
+  const owed = { needs: new Set<ApiConnection>(), pool: false };
+  const flushPushes = () => {
+    pushTimer = undefined;
+    const needs = [...owed.needs];
+    owed.needs.clear();
+    for (const conn of needs) if (connections.has(conn)) pushNeeds(conn);
+    if (owed.pool) {
+      owed.pool = false;
+      pushPool();
+    }
+  };
+  const pushSoon = (conn: ApiConnection | "pool") => {
+    if (conn === "pool") owed.pool = true;
+    else owed.needs.add(conn);
+    pushTimer ??= setTimeout(flushPushes, PUSH_COALESCE_MS);
+  };
+
   const onNotification = (notification: HostNotification) => {
     if (connections.size === 0) return;
     if (notification.type === "event") {
@@ -297,13 +321,13 @@ export function createApiV1Handler(options: ApiV1Options) {
             session: notification.session,
           });
         }
-        pushNeeds(conn);
+        pushSoon(conn);
       }
-      pushPool();
+      pushSoon("pool");
       return;
     }
     if (notification.type === "held" || notification.type === "panels") {
-      for (const conn of connections) pushNeeds(conn);
+      for (const conn of connections) pushSoon(conn);
       return;
     }
     if (
@@ -313,7 +337,7 @@ export function createApiV1Handler(options: ApiV1Options) {
       notification.type === "paused" ||
       notification.type === "quiet"
     ) {
-      pushPool();
+      pushSoon("pool");
     }
   };
 
@@ -2159,6 +2183,7 @@ export function createApiV1Handler(options: ApiV1Options) {
     handle,
     close() {
       unsubscribe();
+      clearTimeout(pushTimer);
       for (const conn of connections) {
         try {
           conn.socket.close(1001, "server stopping");

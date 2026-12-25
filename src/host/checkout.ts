@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { validBranchName } from "../branch-name.ts";
+import { held } from "./loop-watch.ts";
 import { realDir } from "./real-dir.ts";
 
 /** The branch helm's checkout is meant to be on. */
@@ -24,12 +25,46 @@ export const HOME_BRANCH = "main";
 export class GitError extends Error {}
 
 function git(dir: string, args: string[], allowFail = false): string {
-  const { success, stdout, stderr } = new Deno.Command("git", {
+  // Named in helm's log if it holds the event loop for long (`loop-watch`).
+  const { success, stdout, stderr } = held(
+    `git ${args[0]} in ${dir}`,
+    () =>
+      new Deno.Command("git", {
+        args: ["-C", dir, ...args],
+        stdout: "piped",
+        stderr: "piped",
+        env: { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+      }).outputSync(),
+  );
+  const out = new TextDecoder().decode(stdout);
+  if (!success && !allowFail) {
+    throw new GitError(
+      `git ${args[0]} failed: ${new TextDecoder().decode(stderr).trim()}`,
+    );
+  }
+  return success ? out : "";
+}
+
+/**
+ * `git`, without holding the event loop while it runs. What can take long (a
+ * `status` of a big tree, a `worktree add` that checks one out) or runs on a
+ * timer goes through this: the synchronous `git` above stops every session
+ * and every page for as long as git takes, which under load was seconds
+ * (docs/perf.md, 2026-12-25). It is left for the quick asks of code that
+ * must read and act in one step.
+ */
+async function gitAsync(
+  dir: string,
+  args: string[],
+  allowFail = false,
+): Promise<string> {
+  const { success, stdout, stderr } = await new Deno.Command("git", {
     args: ["-C", dir, ...args],
+    stdin: "null",
     stdout: "piped",
     stderr: "piped",
     env: { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
-  }).outputSync();
+  }).output();
   const out = new TextDecoder().decode(stdout);
   if (!success && !allowFail) {
     throw new GitError(
@@ -154,6 +189,85 @@ export function worktreePlace(
   return join(parent ?? join(fallbackRoot, basename(repoRoot)), leaf);
 }
 
+/**
+ * `uniqueBranch` and `addWorktree` for a new session: the same, without
+ * holding the event loop while git checks the tree out. One at a time for a
+ * repository, so two sessions started together neither take one name nor
+ * meet in git's own locks.
+ */
+export function makeWorktree(
+  repoRoot: string,
+  /** The branch to make, or what to name one after when it is taken. */
+  branch: { exact: string } | { like: string },
+  fallbackRoot: string,
+): Promise<string> {
+  const make = async () => {
+    const hasBranch = async (name: string) =>
+      (await gitAsync(
+        repoRoot,
+        ["show-ref", "--verify", `refs/heads/${name}`],
+        true,
+      )) !== "";
+    const place = (name: string) => worktreePlace(repoRoot, name, fallbackRoot);
+    let name: string;
+    if ("exact" in branch) {
+      name = branch.exact;
+      if (!validBranchName(name)) {
+        throw new GitError(`"${name}" is not a branch name helm will make.`);
+      }
+      if (await hasBranch(name)) {
+        throw new GitError(
+          `A branch named ${name} already exists in ${repoRoot}. Choose another name.`,
+        );
+      }
+      if (existsSync(place(name))) {
+        throw new GitError(
+          `${place(name)} already exists. Choose another branch name.`,
+        );
+      }
+    } else {
+      name = branch.like;
+      for (let n = 2; await hasBranch(name) || existsSync(place(name)); n++) {
+        name = `${branch.like}-${n}`;
+      }
+      if (!validBranchName(name)) {
+        throw new GitError(`"${name}" is not a branch name helm will make.`);
+      }
+    }
+    const path = worktreePlace(repoRoot, name, fallbackRoot);
+    const from = (await gitAsync(repoRoot, ["rev-parse", "HEAD"])).trim();
+    mkdirSync(dirname(path), { recursive: true });
+    await gitAsync(repoRoot, ["worktree", "add", "-b", name, path, from]);
+    return realpathSync(path);
+  };
+  const before = making.get(repoRoot) ?? Promise.resolve();
+  const made = before.then(make, make);
+  const settled = made.then(() => {}, () => {});
+  making.set(repoRoot, settled);
+  settled.then(() => {
+    if (making.get(repoRoot) === settled) making.delete(repoRoot);
+  });
+  return made;
+}
+/**
+ * Takes back a worktree `makeWorktree` just made, and its branch, when the
+ * session it was for is not started after all. Nothing is in it yet.
+ */
+export async function dropWorktree(
+  repoRoot: string,
+  path: string,
+): Promise<void> {
+  const branch = (await gitAsync(
+    path,
+    ["symbolic-ref", "--quiet", "--short", "HEAD"],
+    true,
+  )).trim();
+  await gitAsync(repoRoot, ["worktree", "remove", "--force", path], true);
+  if (branch) await gitAsync(repoRoot, ["branch", "-D", branch], true);
+}
+/** The worktree being made in each repository, for the next to wait on. */
+const making = new Map<string, Promise<void>>();
+
 export function branchExists(repoRoot: string, branch: string): boolean {
   return new Deno.Command("git", {
     args: [
@@ -229,13 +343,40 @@ export function inspectCheckout(
   if (!head) return null;
   const branch = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], true)
     .trim() || null;
-  const raw = git(dir, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-    "--no-renames",
-  ]);
+  const raw = git(dir, STATUS_ARGS);
+  return checkoutDirt(head, branch, raw, home);
+}
+
+const STATUS_ARGS = [
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=all",
+  "--no-renames",
+];
+
+/**
+ * `inspectCheckout` without holding the event loop: for the look helm takes
+ * at its own checkout every few seconds.
+ */
+export async function lookAtCheckout(
+  dir: string,
+  home = HOME_BRANCH,
+): Promise<CheckoutDirt | null> {
+  const head = (await gitAsync(dir, ["rev-parse", "HEAD"], true)).trim();
+  if (!head) return null;
+  const branch =
+    (await gitAsync(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], true))
+      .trim() || null;
+  return checkoutDirt(head, branch, await gitAsync(dir, STATUS_ARGS), home);
+}
+
+function checkoutDirt(
+  head: string,
+  branch: string | null,
+  raw: string,
+  home: string,
+): CheckoutDirt | null {
   const parts = raw.split("\0");
   const files: CheckoutFile[] = [];
   for (let index = 0; index < parts.length; index++) {

@@ -19,7 +19,7 @@ import {
 } from "../src/host/teams.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
-import { settle } from "./bus-rig.ts";
+import { settle, until } from "./bus-rig.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -399,7 +399,7 @@ Deno.test("a team starts what room allows, queues the rest, and Stop all holds t
     h.driver.emit(members()[0].id, claudeEvents.result());
     await settle();
     h.host.checkTeams();
-    await settle();
+    await until(() => members().length === 2);
     assertEquals(members().map((each) => each.title).sort(), ["one", "two"]);
 
     // Stop all: the working one stops, and nothing more starts, even with
@@ -423,7 +423,7 @@ Deno.test("a team starts what room allows, queues the rest, and Stop all holds t
     assertEquals(members().length, 2);
     // The user lets it go on.
     await h.execute({ kind: "team", teamId, action: "resume" });
-    await settle();
+    await until(() => members().length === 3);
     assertEquals(members().length, 3);
   } finally {
     await h.host.stop();

@@ -191,8 +191,8 @@ import { acpUpdate } from "./acp.ts";
 import { AWAITING_KINDS, awaitingReplies } from "./awaiting-replies.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
-  addWorktree,
   type CheckoutDirt,
+  dropWorktree,
   folderAliases,
   folderChoices,
   GitError,
@@ -200,9 +200,10 @@ import {
   inspectCheckout,
   isPrimaryCheckout,
   linkedWorktreeTop,
+  lookAtCheckout,
+  makeWorktree,
   rescueCheckout,
   type RescueGroup,
-  uniqueBranch,
   worktreeChanges,
   worktreePlace,
 } from "./checkout.ts";
@@ -6280,6 +6281,46 @@ export class AgentHost implements HostApi {
       console.error("helm: looking at its own checkout failed", error);
       return this.#checkout;
     }
+    return this.#checkoutFound(helmDir, dirt);
+  }
+
+  /** The look at the checkout under way, and whether another was asked. */
+  #checkoutLook: Promise<CheckoutReport | null> | null = null;
+  #checkoutLookAgain = false;
+
+  /**
+   * `inspectCheckout` without holding the event loop while git runs: for
+   * the look taken every few seconds, and whenever the checkout moves. One
+   * look at a time; asked again meanwhile, it looks once more after.
+   */
+  lookAtCheckout(): Promise<CheckoutReport | null> {
+    const { helmDir } = this.#config;
+    if (!helmDir || this.#stopped) return Promise.resolve(this.#checkout);
+    if (this.#checkoutLook) {
+      this.#checkoutLookAgain = true;
+      return this.#checkoutLook;
+    }
+    const look = async (): Promise<CheckoutReport | null> => {
+      do {
+        this.#checkoutLookAgain = false;
+        try {
+          const dirt = await lookAtCheckout(helmDir);
+          if (this.#stopped) break;
+          this.#checkoutFound(helmDir, dirt);
+        } catch (error) {
+          console.error("helm: looking at its own checkout failed", error);
+        }
+      } while (this.#checkoutLookAgain && !this.#stopped);
+      return this.#checkout;
+    };
+    this.#checkoutLook = look().finally(() => (this.#checkoutLook = null));
+    return this.#checkoutLook;
+  }
+
+  #checkoutFound(
+    helmDir: string,
+    dirt: CheckoutDirt | null,
+  ): CheckoutReport | null {
     const behind = this.#upstream()?.behind ?? 0;
     const seen = dirt ? JSON.stringify([dirt.branch, dirt.files, behind]) : "";
     if (seen === this.#checkoutSeen) return this.#checkout;
@@ -9590,21 +9631,31 @@ export class AgentHost implements HostApi {
     let real = named;
     if (branch !== undefined) {
       try {
-        const root = this.#worktreesRoot();
-        const name = branch || uniqueBranch(
+        // Not on the event loop: checking a big tree out takes seconds, in
+        // which every page and every other session would wait.
+        real = await makeWorktree(
           repo.repoRoot,
-          branchName(
-            oneLine(command.title ?? "") || prompt,
-            `session-${sessionId.slice(0, 8)}`,
-          ),
-          root,
+          branch ? { exact: branch } : {
+            like: branchName(
+              oneLine(command.title ?? "") || prompt,
+              `session-${sessionId.slice(0, 8)}`,
+            ),
+          },
+          this.#worktreesRoot(),
         );
-        real = addWorktree(repo.repoRoot, name, root);
       } catch (error) {
         if (!(error instanceof GitError)) throw error;
         throw new CommandError("worktree-failed", error.message);
       }
       repo = this.#resolveRepo(real);
+    }
+    // Again after the worktree, which took a while: the parent may have been
+    // narrowed or archived meanwhile, and then the worktree is not left.
+    try {
+      spawn?.still();
+    } catch (error) {
+      if (real !== named) await dropWorktree(repo.repoRoot, real);
+      throw error;
     }
     const above = spawn ? this.#bus?.lineage(spawn.parent.id) ?? [] : [];
     // A provider without helm's sandbox switch confines by its mode.

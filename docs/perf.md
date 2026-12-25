@@ -138,6 +138,103 @@ Actions (`.github/workflows/check.yml`) on every pull request and push to main.
   - CPU, for the server and the socket reading it back, is about 3.5 ms per
     event, against a budget of 15.
 
+## 2026-12-25: pages dropping under load
+
+With dozens of sessions working, an orchestrator with many children, and an
+update that had passed its checks waiting for them to finish, the page kept
+losing its connection and nothing could be commanded until helm was restarted.
+
+helm is one process with one event loop. While anything holds the loop, no page
+is answered. A page pings when a command goes unanswered for 5 s or the window
+is focused, and took a socket that stayed silent for 4 s as dead. So any stall
+of about 4 s dropped every page, and each reconnect asked a helm that was
+already behind for a whole greeting (every session's row, the limits, the
+claims).
+
+### What held the loop
+
+Found by a `sample` of the process, by watching the programs it started, and by
+reading what runs on each notification.
+
+| what                                                                                                                                                  | how long                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| The copy of the database for an update's trial start: `node:sqlite`'s `backup()` on the store's own connection runs to the end before any timer fires | 4.5 s for a 400 MB file, so several times that for helm's own, once per commit landed |
+| The updater, on every notification of the orchestrator's or a child's row: `git rev-parse HEAD`, run and waited for                                   | tens of milliseconds each under load, many times a second                             |
+| The same, while an update was ready or being checked: the host's whole list of sessions, put together about six times per notification                | about 0.2 s per list on 450 sessions, so over a second per notification               |
+| `git worktree add` for a session started in a new worktree, run and waited for                                                                        | 4 s seen, in a large repository on a loaded machine                                   |
+| `git status` of helm's own checkout, three programs run and waited for, every 15 s                                                                    | tens to hundreds of milliseconds                                                      |
+| `/api/v1`: needs and the pool, each from the whole list of sessions, for every client on every session notification                                   | two more lists per notification, with a client attached (not measured)                |
+
+The `sample`, taken on a helm three minutes old: the main thread was busy for
+35% of the time, and 60% of that was inside `wait4` and `posix_spawn`, which is
+a program being run and waited for.
+
+### What changed
+
+- **The database is copied on a thread of its own** (`src/host/store-copy.ts`):
+  a worker opens the file read-only and backs it up in one step. The same 400 MB
+  copy, with helm writing all the while, held the loop for at most 0.16 s.
+- **The updater keeps what it needs.** It keeps each session's row from the
+  notifications, as a page does, and asks the host for its list once. The
+  checkout's commit is what a watch of it last read (`headWatch` in
+  `src/version.ts`): git's own log of HEAD moving, and the 15 s look behind it.
+  From the checkout, it is read afresh once, just before a restart.
+- **No slow program is waited for on the loop.** A session's worktree is made
+  with `makeWorktree` and helm's checkout is looked at with `lookAtCheckout`
+  (`src/host/checkout.ts`), both awaited. Worktrees are made one at a time per
+  repository. `test/no_sync_subprocess_test.ts` lists every place that still
+  runs a program and waits, with why, and fails when one is added.
+- **`/api/v1` gathers its pushes**: needs and the pool go out at most once per
+  100 ms.
+- **The log says when the loop was held** (`src/host/loop-watch.ts`): one stall
+  of a second or more, and any minute in which the loop was held for a quarter
+  of the time. A program still run and waited for is named if it took a quarter
+  of a second.
+- **A page doubts a silent socket; it does not drop it**
+  (`src/client/connection.ts`). An unanswered ping cannot tell a dead socket
+  from a helm that is busy. The page keeps the socket and tries a second beside
+  it. If helm speaks on the first, it was slow: nothing was lost and nothing is
+  asked again. If the second opens first, the first was dead (a phone that
+  changed network) and the second replaces it. If neither does in 4 s, the page
+  says it is reconnecting.
+
+### Measured
+
+`scripts/load-check.ts` plays the shape on fake providers: 450 sessions at rest,
+an orchestrator with 20 children all working (100 provider events a second asked
+for), an update agreed for when helm is idle, and a page's socket on a thread of
+its own, pinging and sending a command ten times a second. On a machine whose
+load average was about 50 at the time:
+
+|                          | before   | after  |
+| ------------------------ | -------- | ------ |
+| provider events handled  | 2 /s     | 67 /s  |
+| ping answered, median    | 736 ms   | 0 ms   |
+| ping answered, slowest   | 3,347 ms | 211 ms |
+| command answered, median | 736 ms   | 2 ms   |
+
+The sessions there have empty logs; real ones cost more per row, so the "before"
+was worse in life. `test/deploy_test.ts` holds the updater to no listing of
+sessions per notification.
+
+### Not done
+
+- **A front door on its own thread.** A worker that owns the listener and the
+  sockets could answer pings and take commands in whatever state the main loop
+  is in, passing each frame on as text. That is real pre-emption, where the
+  above is only "nothing holds the loop long". It moves `authorize()`, every
+  route and the sockets' backpressure to another thread, so it waits until the
+  log shows stalls the cheaper work did not remove.
+- **`listSessions()` is still every session's whole row**, archived ones
+  included, at about 0.2 s for 450 (item 2 below). A greeting pays it on each
+  new socket.
+- **The backup process reads the whole database in one transaction** every five
+  minutes, in which the write-ahead log cannot be checkpointed; the commit that
+  follows pays for the backlog on the loop.
+- **helm's process has no priority over the agents' own programs.** With the
+  machine's load at twice its cores, even starting a program took the loop a
+  while.
+
 ## Still worth doing, ranked
 
 1. **Move the bodies out of the index's way.** Done:

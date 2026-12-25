@@ -22,7 +22,7 @@
  * the lock; a failure is reported and the next look tries again.
  */
 
-import { HOME_BRANCH, inspectCheckout } from "./host/checkout.ts";
+import { HOME_BRANCH, lookAtCheckout } from "./host/checkout.ts";
 
 /** What the last look at origin found. */
 export interface UpstreamStatus {
@@ -237,7 +237,7 @@ export class Upstream {
     status.behind = behind;
     status.blocked = null;
     if (behind > 0) {
-      status.blocked = this.#obstacle(branch, ahead);
+      status.blocked = await this.#obstacle(branch, ahead);
       if (status.blocked === null) {
         const merged = await git(dir, [
           "merge",
@@ -270,8 +270,8 @@ export class Upstream {
   }
 
   /** Why the checkout cannot be fast-forwarded, or null when it can. */
-  #obstacle(branch: string, ahead: number): string | null {
-    const dirt = inspectCheckout(this.#options.dir, branch);
+  async #obstacle(branch: string, ahead: number): Promise<string | null> {
+    const dirt = await lookAtCheckout(this.#options.dir, branch);
     if (dirt && dirt.branch !== branch) {
       return `it is on ${dirt.branch ?? "a detached HEAD"}, not ${branch}`;
     }

@@ -25,6 +25,7 @@
  * exit status, and the chip says so.
  */
 
+import { held } from "./loop-watch.ts";
 import type {
   RemoteCpuStatus,
   RemoteMetric,
@@ -360,11 +361,12 @@ export function descendants(root: number): number[] {
   let text = "";
   try {
     text = new TextDecoder().decode(
-      new Deno.Command("ps", {
-        args: ["-Ao", "pid=,ppid="],
-        stdout: "piped",
-        stderr: "null",
-      }).outputSync().stdout,
+      held("ps, to stop a remote watch", () =>
+        new Deno.Command("ps", {
+          args: ["-Ao", "pid=,ppid="],
+          stdout: "piped",
+          stderr: "null",
+        }).outputSync()).stdout,
     );
   } catch {
     return [];

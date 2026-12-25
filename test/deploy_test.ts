@@ -580,11 +580,23 @@ Deno.test("a commit in the checkout is noticed", async () => {
   git("commit", "-q", "--allow-empty", "-m", "one");
   const from = headCommit(repo)!;
   const { promise, resolve } = Promise.withResolvers<void>();
-  const unwatch = watchHead(repo, resolve);
+  // A short poll, so a missed fs event cannot leave the test waiting.
+  const unwatch = watchHead(repo, resolve, 100);
   git("commit", "-q", "--allow-empty", "-m", "two");
   git("commit", "-q", "--allow-empty", "-m", "three");
-  await promise;
-  unwatch();
+  let bound: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    bound = setTimeout(
+      () => reject(new Error("watchHead did not call back within 20 s")),
+      20_000,
+    );
+  });
+  try {
+    await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(bound);
+    unwatch();
+  }
   assertEquals(commitSubjects(repo, from, headCommit(repo)!), ["three", "two"]);
   Deno.removeSync(repo, { recursive: true });
 });

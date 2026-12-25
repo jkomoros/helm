@@ -537,6 +537,23 @@ export const acpEvents = {
     acpEvents.update("usage_update", { used, size }),
   ended: (stopReason = "end_turn") => ({ stopReason, usage: {} }),
   failed: (message: string) => ({ error: { code: -32000, message } }),
+  /**
+   * The network cut a turn off, as `agy` said it on 2026-12-25: a warning
+   * as the agent's own message (as the driver logs it, put together from
+   * its one chunk), then an ordinary end_turn.
+   */
+  networkNotice: (): Record<string, unknown>[] => [
+    acpEvents.update("agent_message_chunk", {
+      content: {
+        type: "text",
+        text: "\n⚠ There was a network issue connecting to the server, " +
+          "please try again.\n",
+      },
+      messageId: "step-862",
+      _meta: { helm: { assembledFrom: 1 } },
+    }),
+    { stopReason: "end_turn" },
+  ],
   /** A prompt the network cut off: the details say what failed. */
   networkFailed: () => ({
     error: {

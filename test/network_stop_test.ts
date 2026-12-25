@@ -97,6 +97,21 @@ Deno.test("only a short API Error as the last words is a CLI's notice", () => {
     null,
   );
   assertEquals(networkNoticeText("API Error: 401 unauthorized"), null);
+  assert(networkNoticeText(
+    "\n⚠ There was a network issue connecting to the server, please try " +
+      "again.\n",
+  ));
+  assertEquals(
+    networkNoticeText("⚠ The tests failed: 3 of them hit ENOTFOUND."),
+    null,
+  );
+  assertEquals(
+    networkNoticeText(
+      "There was a network issue connecting to the server, I retried it.",
+    ),
+    null,
+  );
+  assertEquals(networkNoticeText("⚠ You have exhausted your quota."), null);
 });
 
 Deno.test("a machine with only loopback, link-local or a tailnet's addresses has no network", () => {
@@ -230,6 +245,11 @@ Deno.test("Codex's and Gemini's network stops pause their sessions too", async (
   };
   const gemini = await start("antigravity");
   r.other("antigravity").emit(gemini, acpEvents.networkFailed());
+  // Its other shape: a warning as the turn's last words, then end_turn.
+  const notice = await start("antigravity");
+  for (const event of acpEvents.networkNotice()) {
+    r.other("antigravity").emit(notice, event);
+  }
   const codex = await start("codex");
   r.other("codex").emit(codex, codexEvents.turnStarted(`thread-${codex}`));
   r.other("codex").emit(
@@ -239,6 +259,7 @@ Deno.test("Codex's and Gemini's network stops pause their sessions too", async (
   r.other("codex").emit(codex, codexEvents.networkFailed(`thread-${codex}`));
   await settle();
   assertEquals(record(r, gemini).wait?.network?.attempt, 1);
+  assertEquals(record(r, notice).wait?.network?.attempt, 1);
   assertEquals(record(r, codex).wait?.network?.attempt, 1);
   await r.host.stop();
 });

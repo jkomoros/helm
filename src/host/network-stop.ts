@@ -47,6 +47,9 @@ const NETWORK_WORDS = new RegExp(
     "fetch failed",
     "socket hang up",
     String.raw`network (?:error|is unreachable)`,
+    // Antigravity's notice: "There was a network issue connecting to the
+    // server, please try again."
+    String.raw`network issue connecting`,
     "stream disconnected",
     "error sending request",
     String.raw`dns error`,
@@ -106,13 +109,15 @@ export function networkErrorText(kind: string, native: unknown): string | null {
 
 /**
  * A turn's last words that are a CLI's notice of the failure rather than
- * the agent's own: Claude ends some turns normally on "API Error: …".
- * Only short ones that start so, so an agent's words about a network
- * error (say, in a build it ran) never count.
+ * the agent's own: Claude ends some turns normally on "API Error: …", and
+ * Antigravity on "⚠ There was a network issue …" with an ordinary
+ * end_turn. Only short ones that start so, so an agent's words about a
+ * network error (say, in a build it ran) never count.
  */
 export function networkNoticeText(text: string | null): string | null {
   const trimmed = text?.trim() ?? "";
-  return /^(?:✕\s*)?\[?API Error\b/.test(trimmed) &&
+  return /^(?:(?:✕\s*)?\[?API Error\b|⚠\uFE0F?\s*There was a network issue\b)/i
+      .test(trimmed) &&
       trimmed.length <= 500 && isNetworkError(trimmed)
     ? trimmed
     : null;

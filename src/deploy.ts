@@ -1032,11 +1032,9 @@ export function commitSubjects(
   return new TextDecoder().decode(stdout).trim().split("\n").filter(Boolean);
 }
 
-function tail(output: string): string {
+function tail(output: string, kept = OUTPUT_KEPT): string {
   const trimmed = output.trim();
-  return trimmed.length > OUTPUT_KEPT
-    ? `…${trimmed.slice(-OUTPUT_KEPT)}`
-    : trimmed;
+  return trimmed.length > kept ? `…${trimmed.slice(-kept)}` : trimmed;
 }
 
 /**
@@ -1065,22 +1063,71 @@ export async function changedFiles(
 // one.
 const CHECK_ENV = { XPC_SERVICE_NAME: "0", NO_COLOR: "1" };
 
+/** Of what a failed task printed, how much of stderr is kept. */
+const STDERR_KEPT = 1500;
+
 /**
- * What a failed task printed, kept to its tail. stderr goes first: there
- * `deno test` lists every file it type-checks, and on stdout it ends with the
- * FAILURES summary, which the tail must keep to name the failing tests.
+ * What a failed task printed, and how it ended. stdout goes first, kept to
+ * its tail: `deno test` ends it with the FAILURES summary that names the
+ * failing tests. stderr goes last, with its own share, so that what a run
+ * killed mid-test said, if anything, is not crowded out: there `deno test`
+ * lists every file it type-checks (left out here), and a panic or an
+ * uncaught error is printed. `ended` is the exit status ("exit code 1",
+ * "killed by SIGTERM"): a run that stops mid-line and prints nothing else was
+ * killed, and only its status says so.
  */
 export function checkFailure(
   task: string,
   stdout: string,
   stderr: string,
+  ended?: string,
 ): string {
-  return tail(`deno task ${task} failed\n${stderr}\n${stdout}`);
+  const errors = stderr.split("\n")
+    .filter((line) => !/^Check /.test(line))
+    .join("\n").trim();
+  const head = `deno task ${task} failed${ended ? ` (${ended})` : ""}`;
+  const said = errors
+    ? `\n${tail(stdout, OUTPUT_KEPT - STDERR_KEPT)}\n${
+      tail(errors, STDERR_KEPT)
+    }`
+    : `\n${tail(stdout)}`;
+  return `${head}${said}`.trim();
+}
+
+/**
+ * Whether a task was killed by a signal, and which. `deno task` runs its
+ * command under a shell, which exits 128 + the signal's number when the
+ * command is killed, rather than being killed itself.
+ */
+export function killedBy(status: Deno.CommandStatus): string | null {
+  if (status.signal) return status.signal;
+  if (status.code > 128 && status.code < 160) {
+    return SIGNALS[status.code - 128] ?? `signal ${status.code - 128}`;
+  }
+  return null;
+}
+
+const SIGNALS: Record<number, string> = {
+  1: "SIGHUP",
+  2: "SIGINT",
+  6: "SIGABRT",
+  9: "SIGKILL",
+  15: "SIGTERM",
+};
+
+/** How a process ended, in words. */
+function endedBy(status: Deno.CommandStatus): string {
+  const killed = killedBy(status);
+  return killed ? `killed by ${killed}` : `exit code ${status.code}`;
 }
 
 /**
  * Runs the checkout's own check and tests. Resolves with what went wrong, or
  * null. Enough for an update to the page alone, which starts nothing.
+ *
+ * A task killed by a signal helm did not send (another program on a busy
+ * machine, memory pressure) says nothing of the commit, so it is run once
+ * more before the commit is refused. A second kill refuses it, saying so.
  */
 export async function checkCheckout(
   projectDir: string,
@@ -1088,20 +1135,24 @@ export async function checkCheckout(
 ): Promise<string | null> {
   const decoder = new TextDecoder();
   for (const task of ["check", "test"]) {
-    const { success, stdout, stderr } = await new Deno.Command(
-      Deno.execPath(),
-      {
+    for (let attempt = 1;; attempt++) {
+      const output = await new Deno.Command(Deno.execPath(), {
         args: ["task", task],
         cwd: projectDir,
         env: CHECK_ENV,
         stdout: "piped",
         stderr: "piped",
         signal,
-      },
-    ).output();
-    if (signal?.aborted) return "The check was stopped.";
-    if (!success) {
-      return checkFailure(task, decoder.decode(stdout), decoder.decode(stderr));
+      }).output();
+      if (signal?.aborted) return "The check was stopped.";
+      if (output.success) break;
+      if (killedBy(output) && attempt < 2) continue;
+      return checkFailure(
+        task,
+        decoder.decode(output.stdout),
+        decoder.decode(output.stderr),
+        endedBy(output),
+      );
     }
   }
   return null;

@@ -21,7 +21,12 @@ What runs is decoupled from what is checked out.
   the commit into `.deploy/<commit>` (under a scratch name, renamed when whole),
   and the preflight runs `deno task check`, `deno task test` and the trial start
   there, with the checkout's config. A commit that lands meanwhile no longer
-  spoils the check: the result is for that commit, whatever the checkout has.
+  spoils the check: the result is for that commit, whatever the checkout has. A
+  task killed by a signal helm did not send (another program, memory pressure on
+  a busy machine) is run once more before the commit is refused: a kill says
+  nothing of the code. A refusal says how the task ended (its exit code, or the
+  signal) and keeps the end of both its stdout, where the failing tests are
+  named, and its stderr, where a panic or an uncaught error is.
 - **What passed stays on offer.** While newer code is checked, the page keeps
   offering the last commit that passed, and **Update** restarts onto it at once,
   cutting the newer check short. When the newer one passes, it is offered

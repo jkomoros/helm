@@ -24,6 +24,7 @@ import type {
 import type { Attachments } from "./attachments.ts";
 import { autosize, autosizeAll, formFieldMax } from "./autosize.ts";
 import type { DraftValue } from "./drafts.ts";
+import { type FormModel, formModel } from "./form-model.ts";
 import {
   attachButton,
   attachedList,
@@ -114,6 +115,8 @@ export interface NewSessionCtx {
   askDirectory(cwd: string): void;
   toggleReserve(where: string, show: boolean): void;
   setProfile(profile: string): void;
+  /** The model chosen in the form, for whichever profile shows it. */
+  setModel(model: string): void;
   pickProvider(id: string): void;
   start(event: Event): void;
   close(): void;
@@ -148,19 +151,21 @@ export interface NewSessionCtx {
 /**
  * The model a new session starts on, named outright so what is shown is
  * what runs. Until the profile's models are known, the provider chooses.
+ * The choice is the form's, not the profile's (`formModel`): another
+ * profile shows it too, or says it does not offer it.
  */
 function newModelSelect(
   ctx: NewSessionCtx,
   provider: ProviderDescription,
   profile: string,
+  shown: FormModel,
 ): TemplateResult {
   const models = ctx.description?.models[profile] ?? [];
-  const chosen = models.find((model) => model.default);
   const option = (model: ModelDescription) =>
     html`
       <option
         value="${model.id}"
-        ?selected="${model === chosen}"
+        ?selected="${model.id === shown.id}"
         title="${model.description}"
         class="${ctx.modelTone(model.id, models)}"
       >${choiceLabel(
@@ -169,23 +174,39 @@ function newModelSelect(
       )}${model.default ? " (default)" : ""}</option>
     `;
   const secondary = models.filter((model) => model.secondary);
-  // Keyed, so another profile's list starts from its own default.
-  return keyed(
-    `${profile} ${models.map((model) => model.id).join(" ")}`,
-    html`
-      <select name="model" data-draft="new:model:${profile}">
-        ${!models.some((model) => model.default)
-          ? html`<option value="" selected>${provider.agent}'s default</option>`
-          : nothing}
-        ${models.filter((model) => !model.secondary).map(option)}
-        ${secondary.length > 0
-          ? html`<optgroup label="More models">${
-            secondary.map(option)
-          }</optgroup>`
-          : nothing}
-      </select>
-    `,
-  ) as TemplateResult;
+  const fallback = models.find((model) => model.default);
+  // Keyed, so another profile's list is drawn afresh, on the choice.
+  return html`
+    ${keyed(
+      `${profile} ${models.map((model) => model.id).join(" ")}`,
+      html`
+        <select
+          name="model"
+          @change="${(event: Event) =>
+            ctx.setModel((event.currentTarget as HTMLSelectElement).value)}"
+        >
+          ${!fallback
+            ? html`<option value="" ?selected="${!shown
+              .id}">${provider.agent}'s default</option>`
+            : nothing}
+          ${models.filter((model) => !model.secondary).map(option)}
+          ${secondary.length > 0
+            ? html`<optgroup label="More models">${
+              secondary.map(option)
+            }</optgroup>`
+            : nothing}
+        </select>
+      `,
+    )}
+    ${shown.missing
+      ? html`
+        <span class="model-note"
+          role="status">${shown
+            .missing} isn't offered on this account; using ${fallback?.label ??
+            `${provider.agent}'s default`}</span>
+      `
+      : nothing}
+  `;
 }
 
 export function newSessionView(ctx: NewSessionCtx): TemplateResult {
@@ -220,13 +241,19 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
   const other = ctx.otherFolder || folders.length === 0 ||
     !folders.includes(cwd);
   const instructions = ctx.draft("new:instructions");
+  const shownModel = formModel(
+    description.models[profile] ?? [],
+    ctx.draft("new:model"),
+    provider.profiles.flatMap((each) => description.models[each] ?? []),
+  );
   const changed = advancedChips({
     template: ctx.pickedTemplate()?.name ?? null,
     provider,
     profile,
     autoProfile: auto ?? provider.defaultProfile,
     models: description.models[profile] ?? [],
-    model: ctx.draft(`new:model:${profile}`),
+    model: shownModel.id,
+    missingModel: shownModel.missing,
     mode: ctx.draft(`new:mode:${provider.id}`),
     sandbox: ctx.draft("new:sandbox"),
     defaultSandbox: description.defaultSandbox,
@@ -290,7 +317,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
           </label>
           <label>
             Model
-            ${newModelSelect(ctx, provider, profile)}
+            ${newModelSelect(ctx, provider, profile, shownModel)}
           </label>
           <label>
             Permissions

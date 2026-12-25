@@ -252,7 +252,6 @@ Deno.test("picking a template sets what it sets and keeps the rest", () => {
   const changes = templateDrafts(
     template({ cwd: null, model: "opus", prompt: "Review:" }),
     "claude",
-    "~/.claude-second",
     "the login page",
     null,
   );
@@ -260,7 +259,7 @@ Deno.test("picking a template sets what it sets and keeps the rest", () => {
   assertEquals(set.get("new:template"), "t1");
   assertEquals(set.has("new:cwd"), false);
   assertEquals(set.get("new:profile:claude"), "~/.claude-second");
-  assertEquals(set.get("new:model:~/.claude-second"), "opus");
+  assertEquals(set.get("new:model"), "opus");
   assertEquals(set.get("new:mode:claude"), "auto");
   assertEquals(set.get("new:worktree"), false);
   assertEquals(changes.clear, ["new:worktree:"]);
@@ -271,7 +270,7 @@ Deno.test("picking a template sets what it sets and keeps the rest", () => {
 Deno.test("picking another template, or none, takes the last one's prompt out", () => {
   const before = template({ prompt: "Review:" });
   const none = new Map(
-    templateDrafts(null, "claude", "~/.claude", "Review:\n\nit", before).set,
+    templateDrafts(null, "claude", "Review:\n\nit", before).set,
   );
   assertEquals(none.get("new:prompt"), "it");
   assertEquals(none.get("new:instructions"), "");
@@ -279,7 +278,6 @@ Deno.test("picking another template, or none, takes the last one's prompt out", 
     templateDrafts(
       template({ id: "t2", prompt: "Fix:" }),
       "claude",
-      "~/.claude",
       "Review:\n\nit",
       before,
     ).set,
@@ -296,7 +294,6 @@ function pick(
   const changes = templateDrafts(
     picked,
     "claude",
-    "~/.claude",
     "",
     previous,
     (key) => drafts.get(key),
@@ -314,7 +311,7 @@ const restorable = [
   "new:cwd",
   "new:provider",
   "new:profile:claude",
-  "new:model:~/.claude",
+  "new:model",
   "new:mode:claude",
   "new:sandbox",
 ];
@@ -338,7 +335,7 @@ Deno.test("clearing a template puts back what it set", () => {
     sandbox: false,
   });
   pick(drafts, bugFix, null);
-  assertEquals(drafts.get("new:model:~/.claude"), "small");
+  assertEquals(drafts.get("new:model"), "small");
   assertEquals(drafts.get("new:mode:claude"), "plan");
   pick(drafts, null, bugFix);
   assertEquals(shown(drafts), before);
@@ -350,15 +347,15 @@ Deno.test("clearing a template keeps a field changed since it was picked", () =>
   const drafts = new Map<string, DraftValue>([["new:mode:claude", "default"]]);
   const bugFix = template({ model: "small", mode: "plan" });
   pick(drafts, bugFix, null);
-  drafts.set("new:model:~/.claude", "large");
+  drafts.set("new:model", "large");
   pick(drafts, null, bugFix);
-  assertEquals(drafts.get("new:model:~/.claude"), "large");
+  assertEquals(drafts.get("new:model"), "large");
   assertEquals(drafts.get("new:mode:claude"), "default");
 });
 
 Deno.test("picking A, then B, then none puts back what was there before A", () => {
   const drafts = new Map<string, DraftValue>([
-    ["new:model:~/.claude", "medium"],
+    ["new:model", "medium"],
     ["new:sandbox", true],
   ]);
   const before = shown(drafts);
@@ -367,7 +364,7 @@ Deno.test("picking A, then B, then none puts back what was there before A", () =
   pick(drafts, a, null);
   pick(drafts, b, a);
   // B's own, and A's mode is undone: B leaves the mode alone.
-  assertEquals(drafts.get("new:model:~/.claude"), "large");
+  assertEquals(drafts.get("new:model"), "large");
   assertEquals(drafts.has("new:mode:claude"), false);
   assertEquals(drafts.get("new:sandbox"), false);
   pick(drafts, null, b);

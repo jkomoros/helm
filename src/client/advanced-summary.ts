@@ -24,9 +24,11 @@ export interface AdvancedState {
   /** The profile shown, and the one helm would pick unasked. */
   profile: string;
   autoProfile: string;
-  /** The models the profile offers, and the model draft. */
+  /** The models the profile offers, and the one the form shows of them. */
   models: ModelDescription[];
   model: DraftValue | undefined;
+  /** The model chosen that this profile does not offer (`formModel`). */
+  missingModel?: string | null;
   mode: DraftValue | undefined;
   sandbox: DraftValue | undefined;
   defaultSandbox: boolean;
@@ -45,7 +47,13 @@ export function advancedChips(state: AdvancedState): AdvancedChip[] {
   }
   const model = typeof state.model === "string" ? state.model : "";
   const fallback = state.models.find((each) => each.default)?.id ?? "";
-  if (model && model !== fallback) {
+  if (state.missingModel) {
+    // Said even while Advanced is folded: the form is not on the choice.
+    chips.push({
+      field: "model",
+      label: `${state.missingModel} isn't offered here`,
+    });
+  } else if (model && model !== fallback) {
     const offered = state.models.find((each) => each.id === model);
     // A model the profile does not offer is not what the form shows,
     // unless its models are not known yet.

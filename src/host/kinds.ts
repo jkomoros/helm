@@ -49,16 +49,39 @@ export function kindEvent(native: KindSet): NewEvent {
   };
 }
 
-/** The kind a session's own log gives it, if any: the newest set. */
-export function loggedKind(
+/** The newest kind a session's log sets, and who set it; none, undefined. */
+export function loggedKindSet(
   store: Store,
   sessionId: string,
-): SessionKind | undefined {
+): Pick<KindSet, "kind" | "type"> | undefined {
   const native = store.lastEventOfKind(sessionId, KIND_KIND)?.native as
     | Partial<KindSet>
     | undefined;
-  return isSessionKind(native?.kind) ? native.kind : undefined;
+  if (!isSessionKind(native?.kind)) return undefined;
+  return {
+    kind: native.kind,
+    type: native.type === "human" ? "human" : "agent",
+  };
 }
+
+/**
+ * Whether a kind its log sets holds for a session. A session another one
+ * started answers that one: its final message is a report to its parent,
+ * not an answer for the user, so a question kind its own agent set does not
+ * hold (logs from before `set_kind` refused it). The user's choice does.
+ */
+export function kindHolds(
+  set: Pick<KindSet, "kind" | "type">,
+  hasParent: boolean,
+): boolean {
+  return !(hasParent && set.kind === "question" && set.type === "agent");
+}
+
+/** Why a sub-agent may not make itself a question session, for its agent. */
+export const CHILD_QUESTION_REFUSAL = "another session started you, so " +
+  "your final message is a report to it, not an answer for the user: a " +
+  "sub-agent is never a question session. Leave the kind as it is, and end " +
+  "your turn on your report.";
 
 /**
  * Why the agent in a session may not set its kind now, worded for the
@@ -96,7 +119,8 @@ export const KIND_GUIDANCE = `## The kind of session
 A session is code (a change to ship), notes (a riff on a draft) or a
 question. If the user asked you to explain or find something out, and not to
 change anything, call set_kind("question") in your first turn. Otherwise
-leave it as it is.`;
+leave it as it is. A session another one started never does: its final
+message is a report to that session, not an answer for the user.`;
 
 /**
  * What a question session's agent is told, after the bus's own

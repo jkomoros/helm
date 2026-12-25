@@ -1101,6 +1101,9 @@ function replyCard(
   }
   // A question session's answer is the work: shown whole.
   const answer = context.session.kind === "question";
+  // A sub-agent's final message went to its parent: a report, not for the
+  // user to answer.
+  const reportedTo = "reportedTo" in reply ? reply.reportedTo : undefined;
   const long = !answer &&
     (reply.text.split("\n").length > LONG_REPLY_LINES ||
       reply.text.length > LONG_REPLY_CHARS);
@@ -1113,7 +1116,19 @@ function replyCard(
           ? answer ? "answering" : "replying"
           : answer
           ? "answer"
+          : reportedTo
+          ? "report"
           : "latest reply"}</span>
+        ${reportedTo && !reply.streaming && !answer
+          ? html`<span class="muted reported-to">to <a href="${
+            placeHash(
+              reportedTo.sessionId,
+            )
+          }">${
+            context.sessions.get(reportedTo.sessionId)?.title ??
+              reportedTo.title
+          }</a></span>`
+          : nothing}
         ${reply.turnsAgo !== undefined
           ? html`<span class="muted">${turnsAgo(reply.turnsAgo)}</span>`
           : nothing}

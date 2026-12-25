@@ -398,6 +398,7 @@ import {
   phaseFacts,
   promptSaid,
   TOOL_KINDS,
+  withReport,
 } from "./overview.ts";
 import { ownTurnEnd, turnSpoken } from "./turns.ts";
 import type { NewEvent, Store } from "./store.ts";
@@ -420,7 +421,9 @@ import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
   KIND_GUIDANCE,
   kindEvent,
-  loggedKind,
+  kindHolds,
+  type KindSet,
+  loggedKindSet,
   QUESTION_INSTRUCTIONS,
   type SessionKind,
 } from "./kinds.ts";
@@ -3487,19 +3490,25 @@ export class AgentHost implements HostApi {
   }
 
   /** Each session's kind as its log gives it, read once; none: its repo's. */
-  #loggedKinds = new Map<string, SessionKind | null>();
+  #loggedKinds = new Map<
+    string,
+    Pick<KindSet, "kind" | "type"> | null
+  >();
 
   /**
    * What kind of session one is (`kinds.ts`): as its log last set it, else
-   * its repository's.
+   * its repository's. A sub-agent's own question kind does not hold: its
+   * final message is a report to its parent (`kindHolds`).
    */
   #kindOf(session: StoredSession): SessionKind {
     let logged = this.#loggedKinds.get(session.id);
     if (logged === undefined) {
-      logged = loggedKind(this.#store, session.id) ?? null;
+      logged = loggedKindSet(this.#store, session.id) ?? null;
       this.#loggedKinds.set(session.id, logged);
     }
-    return logged ?? this.#repoKind(session.repoRoot);
+    return logged && kindHolds(logged, !!session.parentId)
+      ? logged.kind
+      : this.#repoKind(session.repoRoot);
   }
 
   /** A notes session: a riff on a living draft, not code. */
@@ -3530,7 +3539,7 @@ export class AgentHost implements HostApi {
   ): string {
     const session = this.#requireSession(sessionId);
     this.#append(sessionId, kindEvent({ type, kind, issuedBy }));
-    this.#loggedKinds.set(sessionId, kind);
+    this.#loggedKinds.set(sessionId, { kind, type });
     // A question session's answer is the user's to read, not a job done.
     if (kind === "question" && session.archiveRequest?.to === "user") {
       this.#updateSession(sessionId, { archiveRequest: null }, false);
@@ -5461,7 +5470,11 @@ export class AgentHost implements HostApi {
     const overview = composeOverview(
       root,
       this.#below(sessionId, true).map(member),
-      this.#latestOf(sessionId, root.fold),
+      withReport(
+        this.#latestOf(sessionId, root.fold),
+        root.fold.report,
+        session.parentId,
+      ),
       this.#overviewOf(head.id).isParked() ? head.id : null,
       reviewers,
       this.#burnOfHead(head),

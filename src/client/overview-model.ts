@@ -787,6 +787,7 @@ export function latestReply(
       text: latest.text,
       turnsAgo: latest.turnsAgo,
       streaming: false,
+      ...(latest.reportedTo ? { reportedTo: latest.reportedTo } : {}),
     }
     : null;
 }

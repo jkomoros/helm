@@ -115,7 +115,7 @@ interface OpenTool {
   text: string | null;
 }
 
-interface Logged<T> {
+export interface Logged<T> {
   seq: number;
   ts: string;
   native: T;
@@ -769,6 +769,25 @@ export function reviewOf(
       status: session.status,
       report,
     };
+  };
+}
+
+/**
+ * The latest reply, saying the parent it went to when the session reported
+ * it there: a report over the bus to its parent, sent after it.
+ */
+export function withReport(
+  latest: OverviewReply | null,
+  report: Logged<BusSent> | null,
+  parentId: string | null,
+): OverviewReply | null {
+  if (
+    !latest || !report || !parentId || report.seq < latest.seq ||
+    report.native.type !== "report" || report.native.to !== parentId
+  ) return latest;
+  return {
+    ...latest,
+    reportedTo: { sessionId: parentId, title: report.native.toTitle },
   };
 }
 

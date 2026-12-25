@@ -78,6 +78,7 @@ import {
 } from "./rename.ts";
 import {
   agentKindRefusal,
+  CHILD_QUESTION_REFUSAL,
   isSessionKind,
   type SessionKind,
   standsDown,
@@ -4103,6 +4104,9 @@ export class Bus {
     if (!this.#port.setKind) throw new BusError("kinds are not kept here.");
     if (!isSessionKind(args.kind)) {
       throw new BusError('kind must be "code", "notes" or "question".');
+    }
+    if (args.kind === "question" && caller.parentId) {
+      throw new BusError(CHILD_QUESTION_REFUSAL);
     }
     if (this.#port.kindOf?.(caller.id) === args.kind) {
       return `This is a ${args.kind} session already.`;

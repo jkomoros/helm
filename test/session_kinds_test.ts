@@ -1,7 +1,7 @@
 // Every session has a kind: code, notes or a question (`kinds.ts`). A
 // question session is a conversation: it is not archived for answering.
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
-import { KIND_KIND, standsDown } from "../src/host/kinds.ts";
+import { KIND_KIND, kindEvent, standsDown } from "../src/host/kinds.ts";
 import type { SessionRecord } from "../src/host/types.ts";
 import {
   answerUnread,
@@ -10,7 +10,7 @@ import {
   QUESTION_SETTLED_REASON,
 } from "../src/client/session-model.ts";
 import { intentionBucket } from "../src/client/intentions.ts";
-import { rig, settle } from "./bus-rig.ts";
+import { cwd, rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
@@ -199,4 +199,74 @@ Deno.test("a read question session is offered for archive a day after", () => {
   assertEquals(archiveAsk({ ...base, kind: undefined }, now), null);
   // A child's is its parent's to archive.
   assertEquals(archiveAsk({ ...base, parentId: "p" }, now), null);
+});
+
+Deno.test("a sub-agent cannot make itself a question session: its final message is a report to its parent", async () => {
+  const r = await rig({ providers: ["codex"] });
+  r.other("codex").source.capabilities.sessionTools = true;
+  await r.execute({
+    kind: "start",
+    trustDirectory: true,
+    cwd,
+    prompt: "hello",
+    provider: "codex",
+  });
+  const parent = await r.start();
+  for (const provider of ["claude", "codex"] as const) {
+    const child = await r.spawn(parent, { provider });
+    const driver = provider === "claude" ? r.driver : r.other("codex");
+    const call = await driver.tool(child, "set_kind", { kind: "question" });
+    assertEquals(call.isError, true, `${provider}: ${call.text}`);
+    assertStringIncludes(call.text, "report to it");
+    assertEquals(record(r, child).kind, undefined);
+    assertEquals(kindEvents(r, child), []);
+  }
+  // A top-level session still may.
+  const own = await r.driver.tool(parent, "set_kind", { kind: "question" });
+  assertEquals(own.isError, false, own.text);
+  await r.host.stop();
+});
+
+Deno.test("a question kind a sub-agent set before it was refused does not hold; the user's does", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  r.store.appendEvent(
+    child,
+    kindEvent({
+      type: "agent",
+      kind: "question",
+      issuedBy: `session:${child}`,
+    }),
+  );
+  // A fresh host over the same log, as after a restart.
+  await r.host.stop();
+  const again = await rig({ store: r.store });
+  assertEquals(record(again, child).kind, undefined);
+  // The user may still make it a conversation of theirs.
+  const set = await again.execute({
+    kind: "set-session-kind",
+    sessionId: child,
+    sessionKind: "question",
+  });
+  assertEquals(set.status, "succeeded", JSON.stringify(set));
+  assertEquals(record(again, child).kind, "question");
+  await again.host.stop();
+});
+
+Deno.test("a sub-agent's final message is shown as its report to its parent", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  await settle();
+  r.finish(child, "Looks right to me.");
+  await settle();
+  const latest = r.host.sessionOverview(child)!.latest!;
+  assertEquals(latest.text, "Looks right to me.");
+  assertEquals(latest.reportedTo?.sessionId, parent);
+  assert(latest.reportedTo?.title);
+  r.finish(parent, "Done.");
+  await settle();
+  assertEquals(r.host.sessionOverview(parent)!.latest?.reportedTo, undefined);
+  await r.host.stop();
 });

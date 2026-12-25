@@ -99,6 +99,8 @@ export interface Options {
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
   /** helm's browser. Left out, none. */
   browser?: HostOptions["browser"];
+  /** Where files attached to messages are kept; left out, none are. */
+  dataDir?: string;
 }
 
 export async function rig(options: Options = {}) {
@@ -123,6 +125,7 @@ export async function rig(options: Options = {}) {
       ...(options.trial ? { trial: true } : {}),
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
+      ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       ...(options.coordinator ? { coordinator: options.coordinator } : {}),
       ...(options.selfPark ? { selfPark: options.selfPark } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),

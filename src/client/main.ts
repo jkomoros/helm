@@ -1,7 +1,11 @@
 /** The page's entry point: defining the elements is all it takes. */
 import "./app.ts";
 import { autosize, composerMax } from "./autosize.ts";
+import { installImagePreview } from "./image-preview.ts";
 import { onResume, repaint } from "./resume.ts";
+
+// A thumbnail hovered (or long-pressed) is shown large.
+installImagePreview();
 
 // So that a reload while helm is restarting shows "restarting" and comes
 // back by itself, not a blank page (src/web/service-worker.ts). A WebView

@@ -2068,6 +2068,12 @@ export interface OverviewReply {
   text: string;
   at: string;
   turnsAgo: number;
+  /**
+   * The parent it went to as the session's report, when it did: a
+   * sub-agent's final message is for its parent, not an answer for the
+   * user. Left out otherwise.
+   */
+  reportedTo?: { sessionId: string; title: string };
 }
 
 export interface OverviewMember {

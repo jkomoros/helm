@@ -38,6 +38,15 @@ import {
 } from "../host/model-paths.ts";
 import { iconMarkup } from "./icons.ts";
 import { PREVIEW } from "./image-preview.ts";
+import {
+  type LinkedSession,
+  type SessionDirectory,
+  sessionDirectory,
+  sessionHref,
+  sessionPlace,
+  sessionRefs,
+  sessionTooltip,
+} from "./session-links.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
 // Bold around an italic that ends in punctuation, as in `**a *b `c`*, d.**`,
@@ -320,11 +329,83 @@ function addModelLinks(root: Element, session: string, doc: Document) {
   }
 }
 
+/** The sessions the page knows, which a message's references link to. */
+let sessions: SessionDirectory = sessionDirectory([]);
+
+/**
+ * Tells the renderer which sessions there are, as the page learns of them.
+ * Rendered messages are redone only when an id or a title changed.
+ */
+export function setLinkedSessions(all: Iterable<LinkedSession>): void {
+  const next = sessionDirectory(all);
+  const changed = next.signature !== sessions.signature;
+  sessions = next;
+  if (changed) cache.clear();
+}
+
+/** Marks a link to a session, whose tooltip says where it stands now. */
+const SESSION_LINK = "data-session-link";
+
+/**
+ * Makes the sessions a message names links to them, in the page: a link of
+ * the agent's own to a session's place, a quoted title, an id. Pull requests
+ * named in full link to GitHub. Code and existing links are left alone.
+ */
+function addSessionLinks(root: Element, doc: Document) {
+  for (const link of root.querySelectorAll("a[href]")) {
+    const id = sessionHref(link.getAttribute("href") ?? "");
+    if (!id) continue;
+    link.setAttribute("href", sessionPlace(id));
+    link.removeAttribute("target");
+    link.removeAttribute("rel");
+    link.setAttribute(SESSION_LINK, id);
+  }
+  const texts: Text[] = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest("code, pre, a, button")) {
+      texts.push(node as Text);
+    }
+  }
+  for (const text of texts) {
+    const refs = sessionRefs(text.data, sessions);
+    // From the end, so the earlier offsets still hold.
+    for (const ref of refs.reverse()) {
+      text.splitText(ref.end);
+      const words = text.splitText(ref.start);
+      const link = doc.createElement("a");
+      link.href = ref.href;
+      if (ref.session) {
+        link.setAttribute(SESSION_LINK, ref.session);
+      } else {
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      link.append(words.data);
+      words.replaceWith(link);
+    }
+  }
+}
+
+// A link to a session says, on hover, where that session stands now: read
+// then, so the rendered message need not change as its status does.
+if (typeof document !== "undefined") {
+  document.addEventListener("mouseover", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const link = target.closest(`a[${SESSION_LINK}]`);
+    if (!link) return;
+    const session = sessions.byId.get(link.getAttribute(SESSION_LINK)!);
+    link.setAttribute("title", session ? sessionTooltip(session) : "");
+  });
+}
+
 /** A document that loads nothing, to build in. */
 let inert: Document | undefined;
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A") {
+  // A place in the page (`#/s/<id>`) opens here, not in a new tab.
+  if (node.tagName === "A" && !node.getAttribute("href")?.startsWith("#")) {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noopener noreferrer");
   }
@@ -368,6 +449,7 @@ export function renderMarkdown(
       addHtmlLinks(box, session, inert);
       addModelLinks(box, session, inert);
     }
+    addSessionLinks(box, inert);
   }
   const html = box.innerHTML;
   if (remember) {

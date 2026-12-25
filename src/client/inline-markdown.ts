@@ -47,9 +47,11 @@ inline.use({
       const safe = safeHref(href);
       if (!safe) return words;
       const titled = title ? ` title="${escape(title)}"` : "";
-      return `<a href="${
-        escape(safe)
-      }"${titled} target="_blank" rel="noopener noreferrer">${words}</a>`;
+      // A place in the page (`#/s/<id>`) opens here, not in a new tab.
+      const away = safe.startsWith("#")
+        ? ""
+        : ` target="_blank" rel="noopener noreferrer"`;
+      return `<a href="${escape(safe)}"${titled}${away}>${words}</a>`;
     },
   },
 });

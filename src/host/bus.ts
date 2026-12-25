@@ -754,6 +754,8 @@ sessions at once. ${choice}
   its report, and starts a turn of yours if you are idle. So you need not
   wait: end your turn, or carry on. wait_for_session blocks until the
   report, when you have nothing else to do.
+- When you name another session in what you write, link it:
+  \`[its title](#/s/<its id>)\`. The user's page opens it in place.
 - read_session shows a session's recent work; stop_session interrupts a
   child's turn. To stop any other session now on the user's word,
   send_message with \`relay\` of their words and interrupt: true.

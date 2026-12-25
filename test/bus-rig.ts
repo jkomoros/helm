@@ -101,6 +101,8 @@ export interface Options {
   browser?: HostOptions["browser"];
   /** Where files attached to messages are kept; left out, none are. */
   dataDir?: string;
+  /** How a new session's id is made; left out, `id-1`, `id-2` and on. */
+  newId?: () => string;
 }
 
 export async function rig(options: Options = {}) {
@@ -140,7 +142,7 @@ export async function rig(options: Options = {}) {
         ? { worktreesRoot: options.worktreesRoot }
         : {}),
     },
-    newId: () => `id-${++next}`,
+    newId: options.newId ?? (() => `id-${++next}`),
     resolveRepo: (dir) =>
       worktrees.includes(dir)
         ? { repoRoot: cwd, externalGitDir: `${cwd}/.git` }

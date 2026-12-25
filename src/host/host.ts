@@ -834,6 +834,11 @@ export interface HostOptions {
    * agents' `helm_status`. Left out, no update is reported.
    */
   updateStatus?: () => UpdateStatus | null;
+  /**
+   * The deployer's check under way, whether or not the banner shows it, for
+   * `helm_status`. Left out, none is reported.
+   */
+  deployCheck?: () => { commit: string; since: number } | null;
   /** Starts the indicator program, in place of a process (tests). */
   indicatorSpawn?: IndicatorSpawn;
   /** Runs the indicator's key command, in place of a process (tests). */
@@ -1561,6 +1566,7 @@ export class AgentHost implements HostApi {
   #liveCommit: () => string | null;
   #liveOffer: () => HelmOffer | null;
   #updateStatus: () => UpdateStatus | null;
+  #deployCheck: () => { commit: string; since: number } | null;
   #configChange: HostOptions["configChange"];
   #checkoutHead: () => string | null;
   #upstream: () => UpstreamStatus | null;
@@ -1890,6 +1896,7 @@ export class AgentHost implements HostApi {
               running: this.#liveCommit(),
               head: this.#checkoutHead(),
               update: this.#updateStatus(),
+              check: this.#deployCheck(),
               quiet: this.#quiet.status(),
               ...(this.#keepAwake
                 ? { keepAwake: this.#keepAwake.status() }
@@ -1915,6 +1922,7 @@ export class AgentHost implements HostApi {
     this.#liveCommit = options.liveCommit ?? (() => null);
     this.#liveOffer = options.liveOffer ?? (() => null);
     this.#updateStatus = options.updateStatus ?? (() => null);
+    this.#deployCheck = options.deployCheck ?? (() => null);
     this.#configChange = options.configChange;
     this.#indicatorConfig = options.config.trial
       ? null

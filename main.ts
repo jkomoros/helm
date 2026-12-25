@@ -161,6 +161,7 @@ const host = new AgentHost({
   liveCommit: (): string | null => live.deployer?.liveCommit() ?? null,
   liveOffer: () => live.deployer?.status() ?? null,
   updateStatus: () => live.deployer?.status() ?? null,
+  deployCheck: () => live.deployer?.checkUnderway() ?? null,
   checkoutHead: head.commit,
   // Each provider's binary, looked at for a version too old or updated
   // under helm; its own update command run on the user's tap.

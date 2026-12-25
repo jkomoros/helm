@@ -37,6 +37,7 @@ async function rig(
     page?: boolean;
     deploys?: boolean;
     drainStallMs?: number;
+    checkTimeoutMs?: number;
   } = {},
 ) {
   const store = new Store(":memory:");
@@ -91,6 +92,7 @@ async function rig(
     // As main.ts has it.
     drain: (on) => host.setDraining(on),
     drainStallMs: options.drainStallMs,
+    checkTimeoutMs: options.checkTimeoutMs,
     // As main.ts has it.
     dirty: () => {
       const checkout = host.inspectCheckout();
@@ -151,6 +153,14 @@ async function rig(
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** Waits, for at most 5 s, until `done` holds. */
+async function until(done: () => boolean): Promise<void> {
+  for (const end = Date.now() + 5000; !done();) {
+    assert(Date.now() < end, "timed out waiting");
+    await settle();
+  }
+}
 
 Deno.test("a landed commit is deployed once the orchestrator's turn ends", async () => {
   const { state, endTurn, stop } = await rig();
@@ -885,6 +895,83 @@ Deno.test("with a deploy directory, a newer commit that fails leaves the one tha
   await stop();
 });
 
+Deno.test("with a deploy directory, a refused commit does not hold back the next one", async () => {
+  const { deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+  });
+  state.preflight = () => Promise.resolve("it broke");
+  state.head = NEW;
+  await endTurn();
+  assertEquals(deployer.status()!.problem, "it broke");
+  // Looking again at the same commit does not check it again.
+  deployer.consider();
+  await settle();
+  assertEquals(state.preflights, 1);
+  state.preflight = () => Promise.resolve(null);
+  state.head = "cccccccccccc";
+  deployer.consider();
+  await settle();
+  assertEquals(state.preflights, 2);
+  assertEquals(deployer.status()!.commit, "cccccccccccc");
+  assertEquals(deployer.status()!.problem, null);
+  await stop();
+});
+
+Deno.test("a check that never ends is stopped and refused, and later commits are checked", async () => {
+  const { deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+    checkTimeoutMs: 40,
+  });
+  // As a test run that hung for hours did: it never settles.
+  state.preflight = () => new Promise(() => {});
+  state.head = NEW;
+  await endTurn();
+  // helm_status hears of it, though the banner shows nothing yet.
+  assertEquals(deployer.checkUnderway()?.commit, NEW);
+  assertEquals(deployer.status(), null);
+  // A commit that lands meanwhile waits for it, as before.
+  const NEWER = "cccccccccccc";
+  state.head = NEWER;
+  deployer.consider();
+  await until(() => state.preflights === 2);
+  // NEW was stopped: its signal says so.
+  assert(state.signals[0].aborted);
+  assertEquals(deployer.checkUnderway()?.commit, NEWER);
+  state.preflight = () => Promise.resolve(null);
+  await until(() => deployer.status() !== null);
+  // NEWER hung too and was refused, saying why; the next one passes.
+  assertEquals(deployer.status()!.commit, NEWER);
+  assert(
+    deployer.status()!.problem!.startsWith("The check did not finish within"),
+    deployer.status()!.problem!,
+  );
+  state.head = "dddddddddddd";
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.checkUnderway(), null);
+  assertEquals(deployer.status()!.commit, "dddddddddddd");
+  assertEquals(deployer.status()!.problem, null);
+  await stop();
+});
+
+Deno.test("a check that throws is refused, not left hanging", async () => {
+  const { deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+  });
+  state.preflight = () => Promise.reject(new Error("no space left"));
+  state.head = NEW;
+  await endTurn();
+  assertEquals(
+    deployer.status()!.problem,
+    "The check could not run: no space left",
+  );
+  assertEquals(deployer.checkUnderway(), null);
+  await stop();
+});
+
 Deno.test("a failed check names its commit and the session it was handed to", async () => {
   const { deployer, state, endTurn, id, stop } = await rig({
     automatic: false,
@@ -1057,6 +1144,43 @@ if (n <= ${kills}) {
   }
 });
 
+Deno.test("a check task that hangs is stopped and run once more, and a second hang refuses", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "helm-check-hang-" });
+  // The test task hangs on each of its first `hangs` runs.
+  const rig = async (hangs: number) => {
+    await Deno.writeTextFile(join(dir, "count"), "0");
+    await Deno.writeTextFile(
+      join(dir, "t.ts"),
+      `const n = Number(Deno.readTextFileSync("count")) + 1;
+Deno.writeTextFileSync("count", String(n));
+console.log("running");
+if (n <= ${hangs}) await new Promise((r) => setTimeout(r, 60_000));`,
+    );
+    await Deno.writeTextFile(
+      join(dir, "deno.json"),
+      JSON.stringify({
+        tasks: { check: "true", test: "deno run --allow-all t.ts" },
+      }),
+    );
+  };
+  try {
+    await rig(1);
+    assertEquals(await checkCheckout(dir, undefined, 1500), null);
+    assertEquals(await Deno.readTextFile(join(dir, "count")), "2");
+    await rig(2);
+    const problem = await checkCheckout(dir, undefined, 1500);
+    assert(
+      problem?.startsWith(
+        "deno task test failed (stopped: it had not finished",
+      ),
+      problem ?? "passed",
+    );
+    assertEquals(await Deno.readTextFile(join(dir, "count")), "2");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("Restart helm offers a restart onto the running code, when idle or now", async () => {
   const { deployer, state, endTurn, notes, stop } = await rig({
     automatic: false,
@@ -1208,5 +1332,14 @@ Deno.test("from the checkout, a restart reads the commit afresh, whatever was la
   deployer.consider();
   await settle();
   assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("stopping the deployer ends a check that ignores its signal", async () => {
+  const { state, endTurn, stop } = await rig({ deploys: true });
+  state.preflight = () => new Promise(() => {});
+  state.head = NEW;
+  await endTurn();
+  // Resolves, rather than waiting out the check's time limit.
   await stop();
 });

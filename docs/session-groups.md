@@ -48,7 +48,9 @@ spender, so there is one placement rule.
 
 ## 2. Deadline: a family is wrapped up and held, once
 
-`deadline` on a root: `{ at, wrappedAt, firedAt }`.
+`deadline` on a root: `{ at, wrappedAt, firedAt }`, and on a sub-agent, which it
+holds with what that sub-agent started, apart from its family. Kept by
+`DeadlinePolicy` (`src/policies/deadline.ts`), with the pins of §1.
 
 - `WRAP_MS` (15 minutes) before `at`, helm puts one line into the family's
   working turns: commit, push, write where you got to, end your turn. It records
@@ -59,6 +61,39 @@ spender, so there is one placement rule.
 - A session with no deadline carries on. "Bonus only" is a deadline at the
   reset; "keep going after the reset" is none. The user flips it on the team's
   row.
+- Once it fired, writing to the session lifts the hold and clears the deadline.
+  A sub-agent held at its deadline is not throttled with its family: its turn
+  and those below it are stopped, and the bus refuses to wake it or start work
+  under it until the user writes to it.
+
+### Pause at reset
+
+A deadline may be a reset of the account instead of a time:
+`reset: { window,
+leadMs }` (`five_hour` or `seven_day`). helm keeps `at` on
+`leadMs` before that window's next reset on the account the session runs on now,
+from the usage figures, once a minute until `at` comes (`trackReset`,
+`src/shared/reset-deadline.ts`). So it follows the session to another account
+and a reset the provider moves, and once `at` has passed, the next window's
+figure is never taken for it. A window whose reset has passed starts afresh at
+its next use, so until a figure says, its next reset is a whole window from now.
+`wrapMs` replaces `WRAP_MS`; `setBy` says who set it (`user`, `agent`, `helm`).
+
+It spends what is left of a window that would otherwise be lost, and nothing of
+the next. It is set:
+
+- by the user: **Pause when quota resets** on a root's menu (one item per window
+  the account has reported, with its time), the checkbox on the new-session form
+  (the window that resets soonest), and cleared by **Keep going after the
+  reset** there or in Details (`set-deadline` with `reset`);
+- by an agent, on the user's word only: `pause_at_reset` marks the session
+  itself (only ever sooner: a deadline already there that comes first stands),
+  and `spawn_session`'s `untilReset` marks the new session. No agent clears one;
+- by helm: a spare-quota run's spender is held at the reset and wrapped up at
+  the cutoff, and its bonus-only members are held at the cutoff (`leadMs` the
+  cutoff's margin), all kept on that account's reset (docs/spare-quota.md).
+
+The row says `until reset · 1 h 12 m`, then `paused at reset`.
 
 Both are state, checked once a minute, so a restart of helm finds them as they
 were and applies what is due once.

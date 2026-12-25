@@ -84,6 +84,20 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
+    id: "history-back",
+    keys: ["["],
+    label: "Back to the session viewed before",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "history-forward",
+    keys: ["]"],
+    label: "Forward again through sessions viewed",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
     id: "open-row",
     keys: ["o"],
     label: "Open the focused row",

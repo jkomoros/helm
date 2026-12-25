@@ -43,6 +43,9 @@ Deno.test("single keys run their shortcut", () => {
   assertEquals(match(state(), press("j")), { run: "next-session" });
   assertEquals(match(state(), press("k")), { run: "previous-session" });
   assertEquals(match(state(), press("n")), { run: "next-needs" });
+  assertEquals(match(state(), press("[")), { run: "history-back" });
+  assertEquals(match(state(), press("]")), { run: "history-forward" });
+  assertEquals(match(state(), press("[", { metaKey: true })), null);
   assertEquals(match(state(), press("u")), { run: "toggle-unread" });
   assertEquals(match(state(), press("b")), { run: "park" });
   assertEquals(match(state(), press("r")), { run: "reply" });

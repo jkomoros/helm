@@ -121,14 +121,15 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 
 ### Moving through sessions
 
-| Keys          | Does                                              | Notes                                                                                             |
-| ------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| **`j` / `k`** | Open the next / previous session in sidebar order | Visible rows only, sub-agent rows skipped. Like Gmail in conversation view: opening is cheap here |
-| **`n`**       | Next session for you: needs you, then unread      | Walks Needs you, then unread sessions, in sidebar order, and wraps. See docs/parking.md           |
-| `o` / `↵`     | Open the focused row                              | When a row has keyboard focus (Tab, `g l`)                                                        |
-| `→` / `←`     | Unfold / fold the focused row's sub-agents        | Tree keys, on a focused row                                                                       |
-| `;`           | Fold / unfold the open session's sub-agents       | Gmail's `;` expands a thread                                                                      |
-| `⇧G`          | Group the list by state, by project, or not       | Cycles; the sidebar's "State · Recent" control also sorts. Kept in this browser                   |
+| Keys          | Does                                              | Notes                                                                                                |
+| ------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **`j` / `k`** | Open the next / previous session in sidebar order | Visible rows only, sub-agent rows skipped. Like Gmail in conversation view: opening is cheap here    |
+| **`n`**       | Next session for you: needs you, then unread      | Walks Needs you, then unread sessions, in sidebar order, and wraps. See docs/parking.md              |
+| `[` / `]`     | Back / forward through the sessions viewed        | This tab's trail (sessionStorage, last 50), skipping archived or gone ones. Sessions only, unlike ⌘[ |
+| `o` / `↵`     | Open the focused row                              | When a row has keyboard focus (Tab, `g l`)                                                           |
+| `→` / `←`     | Unfold / fold the focused row's sub-agents        | Tree keys, on a focused row                                                                          |
+| `;`           | Fold / unfold the open session's sub-agents       | Gmail's `;` expands a thread                                                                         |
+| `⇧G`          | Group the list by state, by project, or not       | Cycles; the sidebar's "State · Recent" control also sorts. Kept in this browser                      |
 
 ### Jumps (`g` then a letter)
 

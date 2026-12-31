@@ -66,6 +66,7 @@ export function waitingCount(
       wait?: { user: boolean };
       lifecycle?: { failed: boolean };
       approvals?: readonly unknown[];
+      awaits?: { kind: string; approve?: unknown };
     }
   >,
   /** How many of a session's acts are held. */
@@ -87,7 +88,15 @@ export function waitingCount(
  * standing Approve cards, else one.
  */
 export function asksCount(
-  session: { approvals?: readonly unknown[] },
+  session: {
+    approvals?: readonly unknown[];
+    awaits?: { kind: string; approve?: unknown };
+  },
 ): number {
-  return Math.max(1, session.approvals?.length ?? 0);
+  const cards = session.approvals?.length ?? 0;
+  // Something else it waits on beside them (a draft to send, a step) is
+  // one more; its newest card, shown as `awaits`, is not.
+  const other = cards > 0 && session.awaits?.kind === "action" &&
+    !session.awaits.approve;
+  return Math.max(1, cards + (other ? 1 : 0));
 }

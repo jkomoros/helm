@@ -2397,6 +2397,20 @@ export class AgentHost implements HostApi {
     return { text: outcome.stdout };
   }
 
+  /**
+   * The act of an Approve card by its event's seq, standing or not: a tap
+   * on a card the agent has since asked again answers the one that
+   * replaced it, the same act.
+   */
+  #cardAct(sessionId: string, seq: number): { act: string } | undefined {
+    const event = this.#store.event(sessionId, seq);
+    if (event?.kind !== WAITING_ON_USER_KIND) return undefined;
+    const approve = (event.native as WaitingOnUserEvent | null)?.approve;
+    return approve && typeof approve.act === "string"
+      ? { act: approve.act }
+      : undefined;
+  }
+
   /** The watch of sessions' own waits, for tests. Pages go through `HostApi`. */
   get waitWatch(): WaitWatch {
     return this.#waits;
@@ -10171,9 +10185,18 @@ export class AgentHost implements HostApi {
     const open = cards.filter((each) => each.state === "open");
     // The card it was sent from, or, from a page that does not say which,
     // the newest.
+    // The card it was sent from; if the agent asked that act again since,
+    // the card that replaced it, which is the same act.
+    const sentFrom = ask.approvalSeq !== undefined
+      ? cards.find((each) => each.seq === ask.approvalSeq) ??
+        this.#cardAct(sessionId, ask.approvalSeq)
+      : undefined;
     const answered = ask.answersApproval
       ? (ask.approvalSeq !== undefined
-        ? open.find((each) => each.seq === ask.approvalSeq)
+        ? open.find((each) =>
+          each.seq === ask.approvalSeq ||
+          (sentFrom !== undefined && each.act === sentFrom.act)
+        )
         : open.at(-1))
       : undefined;
     const answers = answered?.seq;

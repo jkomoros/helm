@@ -244,3 +244,41 @@ Deno.test("cards asked before they stacked are read as they stood then", () => {
     [],
   );
 });
+
+Deno.test("the parent's report names every card", async () => {
+  const r = await rig();
+  r.driver.calls = [];
+  const { parent } = await twoCards(r);
+  const woke = r.driver.calls.filter((c) =>
+    c.id === parent && c.method === "prompt"
+  ).at(-1);
+  assert(woke?.method === "prompt");
+  assertStringIncludes(woke.input.text, `    > ${A}`);
+  assertStringIncludes(woke.input.text, `    > ${B}`);
+  await r.host.stop();
+});
+
+Deno.test("a tap on a card the agent asked again answers the one that replaced it", async () => {
+  const r = await rig();
+  const { child } = await twoCards(r);
+  const old = record(r, child).approvals!.find((each) =>
+    each.approve.act === A
+  )!;
+  await r.driver.tool(child, "request_approval", { act: A });
+  r.finish(child, "Asked again.");
+  await settle();
+  r.driver.calls = [];
+  await r.execute({
+    kind: "prompt",
+    sessionId: child,
+    text: `Approved: ${A}`,
+    answersApproval: true,
+    approvalSeq: old.seq,
+  });
+  const text = lastGiven(r, child);
+  assertStringIncludes(text, `This answers your Approve card for “${A}”`);
+  r.finish(child, "Merged #12.");
+  await settle();
+  assertEquals(acts(r, child), [B]);
+  await r.host.stop();
+});

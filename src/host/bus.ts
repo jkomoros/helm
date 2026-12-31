@@ -6731,12 +6731,20 @@ export class Bus {
     }
     const text = this.#finalText(fresh);
     const messageId = this.#port.newId();
-    const awaits = attentionOf(
+    const { awaits, approvals } = attentionOf(
       { ...fresh, status: "idle" },
       this.#port.store.attention(fresh.id),
-    ).awaits;
-    const awaitsApproval = awaits?.kind === "action" && awaits.approve
-      ? awaits.approve.act
+    );
+    // Every act it waits on the user's go for: each standing card, and a
+    // guess or hand-off of its newest wait, one a line.
+    const acts = [
+      ...(approvals ?? []).map((each) => each.approve.act),
+      ...(awaits?.kind === "action" && awaits.approve
+        ? [awaits.approve.act]
+        : []),
+    ];
+    const awaitsApproval = acts.length
+      ? [...new Set(acts)].join("\n")
       : undefined;
     const carried = ask && !parent.archived ? ask : null;
     if (carried) {

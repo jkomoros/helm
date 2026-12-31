@@ -8456,6 +8456,47 @@ export class HelmApp extends LitElement {
     };
   }
 
+  /**
+   * On an open pull request's row: the user's go for merging it, given
+   * ahead or answering the agent's card (`land-allow.ts`), or, once given,
+   * "allowed to land" and a way to take it back.
+   */
+  #landControl(
+    session: SessionRecord,
+    pull: PullSummary,
+    pulls: PullSummary[],
+  ): TemplateResult | typeof nothing {
+    if (pull.state !== "open" && pull.state !== "draft") return nothing;
+    const key = `${pull.repo.toLowerCase()}#${pull.number}`;
+    const allowed = session.landAllowed?.includes(key) ?? false;
+    const busy = `land:${session.id}:${key}`;
+    const send = (allow: boolean) => () =>
+      void this.#command({
+        kind: "allow-land",
+        sessionId: session.id,
+        repo: pull.repo,
+        number: pull.number,
+        allow,
+        sole: pulls.filter((each) => each.number === pull.number).length === 1,
+      }, busy);
+    return allowed
+      ? html`<span class="badge good" title="You gave your go for merging it"
+          >allowed to land</span><button
+          class="plain small land-control"
+          title="Take back your go for merging it"
+          ?disabled="${this.#busy.has(busy)}"
+          @click="${send(false)}"
+        >Take back</button>`
+      : html`
+        <button
+          class="plain small land-control"
+          title="Give your go for merging this pull request, and only this: its agent is told, and its card for the merge, if any, is approved"
+          ?disabled="${this.#busy.has(busy)}"
+          @click="${send(true)}"
+        >Allow to land</button>
+      `;
+  }
+
   /** Sends the user's words to a session; true once helm has them. */
   async #tell(
     session: SessionRecord,
@@ -9989,6 +10030,7 @@ export class HelmApp extends LitElement {
             ${pullBadges(pull).map((badge) =>
               html`<span class="badge ${badge.tone}" title="${badge.title}">${badge.label}</span>`
             )}
+            ${this.#landControl(session, pull, details?.pulls ?? [])}
           </span>
         </li>
       `;

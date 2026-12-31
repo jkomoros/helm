@@ -667,6 +667,13 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     seq: optional(int()),
   },
   "unkeep": { sessionId: SESSION_ID, keeper: int() },
+  "allow-land": {
+    sessionId: SESSION_ID,
+    repo: text(200),
+    number: int(),
+    allow: flag,
+    sole: optional(flag),
+  },
   "decide": {
     sessionId: SESSION_ID,
     mark: int(),

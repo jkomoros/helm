@@ -190,6 +190,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "ack-answer": { sessionId: "s", answer: 2 },
   "keep": { sessionId: "s", text: "t" },
   "unkeep": { sessionId: "s", keeper: 1 },
+  "allow-land": { sessionId: "s", repo: "acme/app", number: 12, allow: true },
   "settle-assumption": { sessionId: "s", assumption: "a1", verdict: "lock" },
   "set-goal": { sessionId: "s", text: "g" },
   "claim-add": { text: "c" },

@@ -8480,13 +8480,15 @@ export class HelmApp extends LitElement {
         sole: pulls.filter((each) => each.number === pull.number).length === 1,
       }, busy);
     return allowed
-      ? html`<span class="badge good" title="You gave your go for merging it"
-          >allowed to land</span><button
+      ? html`
+        <span class="badge good" title="You gave your go for merging it"
+        >allowed to land</span><button
           class="plain small land-control"
           title="Take back your go for merging it"
           ?disabled="${this.#busy.has(busy)}"
           @click="${send(false)}"
-        >Take back</button>`
+        >Take back</button>
+      `
       : html`
         <button
           class="plain small land-control"

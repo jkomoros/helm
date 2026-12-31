@@ -871,7 +871,7 @@ export function overviewLayout(
   /** The user's message has no reply yet, and the agent is at work. */
   waiting: boolean;
   /**
-   * The newest reply is an earlier turn's, the user has read it, and a new
+   * The newest finished turn's reply is one the user has read, and a new
    * turn is running: drawn folded, labelled as from the previous turn, so a
    * question the user already answered does not read as asked now. One they
    * have not read stays open.
@@ -948,13 +948,14 @@ export function overviewLayout(
   }
   if (showSaid && !answered) sections.push("said");
   const newest = replies.at(-1) ?? null;
+  const ended = replies.findLast((each) => !each.running);
   return {
     sections,
     replies,
     reply: newest,
     writing,
     waiting: showSaid && !answered && busy,
-    previous: busy && !!newest && !newest.running && !newest.unread,
+    previous: busy && !!ended && !ended.unread,
   };
 }
 

@@ -279,6 +279,9 @@ Deno.test("turn stats read as a line, and a stale reply folds while a turn runs"
     status: { status: "working", activity: null, working: [], counts: {} },
     marks: [],
     latest: { seq: 10, text: "Should we start?", at: "", turnsAgo: 0 },
+    replies: [
+      { end: 10, seq: 10, text: "Should we start?", at: "", turnsAgo: 0 },
+    ],
     members: [],
     needs: [],
     assumptions: [],
@@ -304,7 +307,19 @@ Deno.test("turn stats read as a line, and a stale reply folds while a turn runs"
     null,
     "working",
   );
-  assertEquals(said.previous, false);
+  assertEquals(said.reply?.text, "Slice 1 landed.");
+  assertEquals(said.replies.length, 2);
+  // Nor is one the user has not read folded away by a turn that starts.
+  const unread = overviewLayout(
+    {
+      ...overview,
+      replies: [{ ...overview.replies![0], unread: true }],
+    },
+    null,
+    null,
+    "working",
+  );
+  assertEquals(unread.previous, false);
   const idle = overviewLayout(overview, null, null, "idle");
   assertEquals([idle.previous, idle.sections.includes("progress")], [
     false,

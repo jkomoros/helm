@@ -5545,13 +5545,15 @@ export class AgentHost implements HostApi {
       ["assistant"],
       Number.MAX_SAFE_INTEGER,
       1,
-    )[0]
-      ?.seq ?? 0;
+    )[0]?.seq ?? 0;
+    // Nothing said since the newest turn end: no turn is saying anything.
+    if (newest <= ownTurnEnd(this.#store, sessionId)) {
+      this.#saying.delete(sessionId);
+      return [];
+    }
     const cached = this.#saying.get(sessionId);
     if (cached?.newest === newest) return cached.said;
-    const said = newest > ownTurnEnd(this.#store, sessionId)
-      ? turnSaid(this.#store, sessionId)
-      : [];
+    const said = turnSaid(this.#store, sessionId);
     this.#saying.set(sessionId, { newest, said });
     return said;
   }

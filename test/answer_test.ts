@@ -433,8 +433,10 @@ Deno.test("with every answer acknowledged, the way to past answers stays", async
   await r.host.stop();
 });
 
-Deno.test("an answer older than the age cap folds into past answers by itself", async () => {
+Deno.test("an answer from before unread answers were kept folds away at the age cap", async () => {
   const r = await rig();
+  // Before `UNREAD_KEPT_SINCE`: the old rule, so its backlog stays cleared.
+  r.clock.now = Date.parse("2026-12-25T00:00:00Z");
   const id = await r.start("is it red?");
   r.finish(id, "No, green.");
   await settle();
@@ -446,6 +448,19 @@ Deno.test("an answer older than the age cap folds into past answers by itself", 
   // Still in the past answers, not acknowledged but folded.
   const page = r.host.answerHistory(id)!;
   assertEquals(page.entries.map((each) => each.text), ["No, green."]);
+  await r.host.stop();
+});
+
+Deno.test("an answer the user has not read does not expire", async () => {
+  const r = await rig();
+  const id = await r.start("is it red?");
+  r.finish(id, "No, green.");
+  await settle();
+  r.clock.now += 3 * 24 * 60 * 60 * 1000;
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["No, green."],
+  );
   await r.host.stop();
 });
 

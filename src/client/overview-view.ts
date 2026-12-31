@@ -1066,21 +1066,31 @@ const LONG_REPLY_LINES = 8;
 const LONG_REPLY_CHARS = 700;
 
 /**
- * What a turn said before its final message, oldest first: each folded to
- * its first lines until opened, so nothing it said is left off its card.
+ * What a turn said before its final message, oldest first, so nothing it
+ * said is left off its card. One that says more than the final message is
+ * likely the turn's real answer (the final one a line about a tool it then
+ * called): it shows as the final message does. Any other is folded to its
+ * first lines until opened.
  */
 function earlierWords(
   earlier: OverviewWords[] | undefined,
+  final: string,
   context: OverviewContext,
 ): unknown {
   if (!earlier?.length) return nothing;
-  return html`<div class="ov-earlier">${
+  return html`<div class="said-before">${
     earlier.map((each) => {
       const key = `earlier:${each.seq}`;
       const open = context.open.has(key);
-      const long = each.text.split("\n").length > 2 || each.text.length > 160;
+      const main = each.text.length > final.length;
+      const long = main
+        ? each.text.split("\n").length > LONG_REPLY_LINES ||
+          each.text.length > LONG_REPLY_CHARS
+        : each.text.split("\n").length > 2 || each.text.length > 160;
       return html`
-        <div class="ov-earlier-words ${long && !open ? "clamped" : ""}">
+        <div class="said-before-words ${main ? "main" : ""} ${long && !open
+          ? "clamped"
+          : ""}">
           <div class="ov-text" data-comment-on="reply" data-reply="${each
             .seq}">${markdown(each.text, context.session.id)}</div>
           ${long
@@ -1104,8 +1114,12 @@ function replyCards(
   previous: boolean,
   context: OverviewContext,
 ): unknown {
-  const newest = replies.at(-1);
-  const older = replies.slice(0, -1);
+  // The running turn's words so far, the newest finished turn's, and before
+  // them the older unread ones.
+  const running = replies.at(-1)?.running ? replies.at(-1) : undefined;
+  const ended = running ? replies.slice(0, -1) : replies;
+  const newest = ended.at(-1);
+  const older = ended.slice(0, -1);
   const count = older.length + earlierUnread;
   const open = context.open.has("replies:earlier");
   return html`
@@ -1126,6 +1140,7 @@ function replyCards(
       : nothing}
     ${open ? older.map((each) => replyCard(each, context)) : nothing}
     ${newest ? replyCard(newest, context, previous) : nothing}
+    ${running ? replyCard(running, context) : nothing}
   `;
 }
 
@@ -1158,7 +1173,7 @@ function replyCard(
           </button>
         </header>
         ${shut ? nothing : html`
-          ${earlierWords(reply.earlier, context)}
+          ${earlierWords(reply.earlier, reply.text, context)}
           <div class="ov-text" data-comment-on="reply"
             data-reply="${reply
               .seq}">${markdown(reply.text, context.session.id)}</div>
@@ -1183,12 +1198,12 @@ function replyCard(
       <header>
         <span class="mark-label unmarked">${reply.streaming
           ? answer ? "answering" : "replying"
+          : reply.running
+          ? "so far"
           : answer
           ? "answer"
           : reportedTo
           ? "report"
-          : reply.running
-          ? "so far"
           : unread
           ? "unread reply"
           : "latest reply"}</span>
@@ -1216,7 +1231,7 @@ function replyCard(
           `
           : nothing}
       </header>
-      ${earlierWords(reply.earlier, context)}
+      ${earlierWords(reply.earlier, reply.text, context)}
       ${reply.streaming
         ? html`<div class="ov-text streaming-text ${long ? "clamped" : ""}">${
           streamingMarkdown(reply.text, context.session.id)
@@ -1456,7 +1471,7 @@ function answerCard(
           title="Dismiss" @click="${ack}">${icon("x")}</button>
       </header>
       ${folded ? nothing : html`
-        ${earlierWords(answer.earlier, context)}
+        ${earlierWords(answer.earlier, answer.text, context)}
         <div class="ov-text ${long && !open ? "clamped" : ""}"
           data-comment-on="reply" data-reply="${answer.seq}">${markdown(
             answer.text,
@@ -2690,7 +2705,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
           parts[each]()
         )}
       </div>
-      <button class="unread-pill" title="Show what it said that you have not read"
+      <button class="pill small unread-pill" title="Show what it said that you have not read"
         @click="${context.showUnread ?? (() => {})}">Unread reply ↓</button>
     </section>
   `;

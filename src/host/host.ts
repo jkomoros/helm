@@ -418,6 +418,12 @@ import {
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import {
+  allowedPulls,
+  LAND_ALLOWED_KIND,
+  type LandAllowedEvent,
+  mergesPull,
+} from "./land-allow.ts";
+import {
   asksUser,
   type Attention,
   attentionOf,
@@ -505,6 +511,7 @@ import { MAX_RELATED, relatedNote } from "./related-note.ts";
 import { realTimers, schedule, type Timers } from "./schedule.ts";
 import {
   type AcceptSuggestionCommand,
+  type AllowLandCommand,
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
   type AnswerPage,
@@ -1852,6 +1859,8 @@ export class AgentHost implements HostApi {
             this.#drivers.get(provider)?.source.capabilities.sessionTools ===
               true,
           redMainsOf: (sessionId) => this.#redCi?.redMainsOf(sessionId) ?? [],
+          landAllowedFor: (sessionId, act, link) =>
+            this.#landAllowedFor(sessionId, act, link),
           setArchiveRequest: (sessionId, request, event) => {
             this.#heldArchive.delete(sessionId);
             this.#updateSession(sessionId, { archiveRequest: request }, false);
@@ -3636,6 +3645,131 @@ export class AgentHost implements HostApi {
       : "This is a code session: the guidance above holds as written.";
   }
 
+  /** Each session's allowed pull requests (`land-allow.ts`), once read. */
+  #landAllowed = new Map<string, Set<string>>();
+
+  #allowedPulls(sessionId: string): Set<string> {
+    let allowed = this.#landAllowed.get(sessionId);
+    if (!allowed) {
+      allowed = allowedPulls(
+        this.#store.eventsOfKinds(
+          sessionId,
+          [LAND_ALLOWED_KIND],
+          0,
+          Number.MAX_SAFE_INTEGER,
+          Number.MAX_SAFE_INTEGER,
+        ),
+      );
+      this.#landAllowed.set(sessionId, allowed);
+    }
+    return allowed;
+  }
+
+  #landAllowedOf(sessionId: string): { landAllowed?: string[] } {
+    const allowed = this.#allowedPulls(sessionId);
+    return allowed.size > 0 ? { landAllowed: [...allowed] } : {};
+  }
+
+  /** The pull request an act merges, if the user allowed it to land. */
+  #landAllowedFor(
+    sessionId: string,
+    act: string,
+    link?: string,
+  ): string | null {
+    const allowed = [...this.#allowedPulls(sessionId)].map((key) => {
+      const at = key.lastIndexOf("#");
+      return { repo: key.slice(0, at), number: Number(key.slice(at + 1)) };
+    });
+    for (const pull of allowed) {
+      const sole = allowed.filter((each) => each.number === pull.number)
+        .length === 1;
+      if (mergesPull(act, link, pull.repo, pull.number, sole)) {
+        return `PR ${pull.repo}#${pull.number}`;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The user's go for merging one pull request, from its row, or taking it
+   * back (`land-allow.ts`). The user's alone: a session, a token or helm is
+   * refused. It answers a standing Approve card for that merge, as the
+   * card's own Approve does; else it tells the agent, as the user's words.
+   */
+  async #allowLand(
+    command: AllowLandCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user allows a pull request to land, from its row.",
+      );
+    }
+    const session = this.#requireSession(sessionId);
+    this.#requireNotClaims(session.role);
+    const repo = command.repo.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !(command.number > 0)) {
+      throw new CommandError("bad-pull", "Name a pull request: owner/name#n.");
+    }
+    const name = `PR ${repo}#${command.number}`;
+    this.#append(
+      sessionId,
+      helmEvent(
+        LAND_ALLOWED_KIND,
+        "system",
+        command.allow
+          ? `The user allowed ${name} to land`
+          : `The user took back their go for ${name}`,
+        {
+          repo,
+          number: command.number,
+          allowed: command.allow,
+        } satisfies LandAllowedEvent,
+      ),
+    );
+    this.#landAllowed.delete(sessionId);
+    this.#updateSession(sessionId, {}, false);
+    if (!command.allow) {
+      return await this.#prompt(
+        sessionId,
+        `Not approved any more: don't merge ${name}. I took back my go ` +
+          "for it.",
+        command.issuedBy,
+        undefined,
+        [],
+        undefined,
+        undefined,
+        { quick: true },
+      );
+    }
+    const card = (this.#store.attention(sessionId)?.approvals ?? [])
+      .filter((each) =>
+        each.seq > (this.#store.attention(sessionId)?.doneSeq ?? 0)
+      )
+      .find((each) =>
+        mergesPull(
+          each.approve.act,
+          each.approve.link,
+          repo,
+          command.number,
+          command.sole === true,
+        )
+      );
+    return await this.#prompt(
+      sessionId,
+      card ? `Approved: ${card.approve.act}` : `Approved: merge ${name}`,
+      command.issuedBy,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      card
+        ? { quick: true, answersApproval: true, approvalSeq: card.seq }
+        : { quick: true },
+    );
+  }
+
   #setSessionKind(
     command: SetSessionKindCommand,
     sessionId: string,
@@ -4236,6 +4370,7 @@ export class AgentHost implements HostApi {
       context: unfolded ? null : this.#contextOf(session).summary(),
       group: shownDir(session.groupRoot ?? session.repoRoot),
       ...this.#attentionOf(session),
+      ...this.#landAllowedOf(session.id),
       ...this.#awaitingOf(session),
       ...this.#waitOf(session),
       ...this.#busVets(session),
@@ -7606,6 +7741,8 @@ export class AgentHost implements HostApi {
       case "keep":
       case "unkeep":
         return Promise.resolve(this.#keep(command, sessionId));
+      case "allow-land":
+        return this.#allowLand(command, sessionId);
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         this.#heldArchive.delete(sessionId);

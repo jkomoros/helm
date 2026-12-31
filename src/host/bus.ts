@@ -350,6 +350,12 @@ export interface BusPort {
    */
   redMainsOf?(sessionId: string): string[];
   /**
+   * The pull request this act merges, when the user allowed it to land
+   * from its row (`land-allow.ts`): its go for that merge, given ahead.
+   * Left out, none.
+   */
+  landAllowedFor?(sessionId: string, act: string, link?: string): string | null;
+  /**
    * Sets or clears a session's open request to be archived, and tells the
    * pages; with `event`, logs that step in the session's log.
    */
@@ -4688,6 +4694,13 @@ export class Bus {
         "addressed, within the repo's own rules; then watch main until it " +
         "is green behind your fix. If it is not a fix of that red main, " +
         "say so in the act and call again.";
+    }
+    const allowed = this.#port.landAllowedFor?.(caller.id, act, link) ?? null;
+    if (allowed) {
+      return `No card: approved already. The user allowed ${allowed} to ` +
+        "land from its row in helm, which is their go for this merge and " +
+        "for nothing else. Do it now, within your own permissions, unless " +
+        "something has changed that they should hear about first.";
     }
     const action = `Approve: ${act}`;
     await this.#parkUntil(caller.id, {

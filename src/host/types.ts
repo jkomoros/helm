@@ -1377,6 +1377,11 @@ export interface SessionRecord extends StoredSession {
    */
   approvals?: StandingApproval[];
   /**
+   * The pull requests the user allowed to land from their rows
+   * (`land-allow.ts`), as `owner/name#n` in lower case; left out when none.
+   */
+  landAllowed?: string[];
+  /**
    * The sentence its last words asked, when that is why it `asks`: shown so
    * the human sees what it wants.
    */
@@ -2866,6 +2871,25 @@ export interface KeepCommand extends CommandBase {
   seq?: number;
 }
 
+/**
+ * The user's go, from a pull request's row, for merging that one pull
+ * request, or (`allow: false`) taking it back (`land-allow.ts`). Only the
+ * user gives it: refused from a session, a token or helm.
+ */
+export interface AllowLandCommand extends CommandBase {
+  kind: "allow-land";
+  sessionId: string;
+  /** `owner/name`. */
+  repo: string;
+  number: number;
+  allow: boolean;
+  /**
+   * No other pull request of the session's has this number, so a card that
+   * says "Merge PR #12" without its repository is this one's.
+   */
+  sole?: boolean;
+}
+
 /** The user takes a keeper off the list: the seq of its keep. */
 export interface UnkeepCommand extends CommandBase {
   kind: "unkeep";
@@ -3784,6 +3808,7 @@ export type Command =
   | AckAnswerCommand
   | KeepCommand
   | UnkeepCommand
+  | AllowLandCommand
   | SettleAssumptionCommand
   | SetGoalCommand
   | RedCiCommand

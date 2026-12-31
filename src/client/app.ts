@@ -8409,8 +8409,11 @@ export class HelmApp extends LitElement {
     files: Attachment[] = [],
     /** A button's words, not typed: its reply is no answer to keep. */
     quick = false,
-    /** Sent from a standing Approve card, which it answers. */
-    answersApproval = false,
+    /**
+     * Sent from a standing Approve card, which it answers: true, or the
+     * card's seq when the session may have several.
+     */
+    answersApproval: boolean | number = false,
   ): Promise<boolean> {
     // A reply box on the overview has no bell: its words are flagged as
     // the composer's guess would have them, and teach it nothing.
@@ -8422,7 +8425,10 @@ export class HelmApp extends LitElement {
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(quick ? { quick: true } : {}),
-      ...(answersApproval ? { answersApproval: true } : {}),
+      ...(answersApproval !== false ? { answersApproval: true } : {}),
+      ...(typeof answersApproval === "number"
+        ? { approvalSeq: answersApproval }
+        : {}),
       ...(flagged ? { flagged: true } : {}),
       ...(quoted
         ? { comments: forHelm([{ ...quoted, who: "agent", text: "" }]) }

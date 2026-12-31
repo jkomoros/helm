@@ -124,7 +124,11 @@ Deno.test("property: attention, bus vets, undelivered bus, and burn folds match 
             toolName: null,
             toolUseId: null,
             parentToolUseId: null,
-            native: { text: `prompt ${step}` },
+            native: {
+              text: `prompt ${step}`,
+              // Some answer an Approve card, by a seq that may stand.
+              ...(rand() < 0.3 ? { answers: Math.floor(rand() * step) } : {}),
+            },
           };
           break;
         case 3:
@@ -141,8 +145,12 @@ Deno.test("property: attention, bus vets, undelivered bus, and burn folds match 
               ...(rand() < 0.3
                 ? { send: { to: "alice", via: "chat", message: "hi" } }
                 : {}),
-              ...(rand() < 0.3 ? { approve: { act: "merge PR" } } : {}),
+              ...(rand() < 0.4
+                ? { approve: { act: pick(["merge A", "merge B", "deploy"]) } }
+                : {}),
               ...(rand() < 0.3 ? { dream: "d1" } : {}),
+              ...(rand() < 0.6 ? { stacks: true } : {}),
+              ...(rand() < 0.1 ? { withdrawn: true } : {}),
             },
           };
           break;

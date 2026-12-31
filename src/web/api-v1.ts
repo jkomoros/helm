@@ -960,10 +960,10 @@ export function createApiV1Handler(options: ApiV1Options) {
               kind: "prompt",
               sessionId: need.sessionId,
               text: reply,
-              // An Approve card stands until answered from it.
+              // An Approve card stands until answered from it: this one.
               ...(approve.guessed || approve.step
                 ? {}
-                : { answersApproval: true }),
+                : { answersApproval: true, ...cardOf(data) }),
             },
           };
         }
@@ -986,7 +986,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               text: text.trim(),
               ...(approve.guessed || approve.step
                 ? {}
-                : { answersApproval: true }),
+                : { answersApproval: true, ...cardOf(data) }),
             },
           };
         }
@@ -2194,4 +2194,9 @@ export function createApiV1Handler(options: ApiV1Options) {
       connections.clear();
     },
   };
+}
+
+/** The Approve card a need item is, by its seq, when it names one. */
+function cardOf(data: Record<string, unknown>): { approvalSeq?: number } {
+  return typeof data.seq === "number" ? { approvalSeq: data.seq } : {};
 }

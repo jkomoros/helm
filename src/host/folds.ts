@@ -15,6 +15,7 @@ import type {
   BrowserHandOver,
   EventRecord,
   SendDraft,
+  StandingApproval,
 } from "./types.ts";
 
 /** Mirrors `Store`'s attention projection (defined here to avoid cycles). */
@@ -36,6 +37,8 @@ export interface FoldAttentionState {
     }
     | null;
   answeredSeq?: number;
+  /** See `AttentionState.approvals`. */
+  approvals?: StandingApproval[];
   marked?: {
     seq: number;
     label: string;
@@ -214,6 +217,50 @@ function sqliteNotAllow(native: unknown): boolean {
 
 // 1. Attention fold
 
+/**
+ * An Approve card the agent asked for with `request_approval`: not a
+ * hand-off, a model or a config change, whose cards have answers of their
+ * own, and not a guess from its words.
+ */
+export function isStandingAsk(ask: ApprovalAsk | undefined): boolean {
+  return !!ask && !ask.guessed && !ask.step && !ask.handoff && !ask.model &&
+    !ask.config;
+}
+
+/**
+ * The standing Approve cards after one more event: a card asked adds
+ * itself, replacing one of the same act; an answer from its card
+ * (`helm.prompt`'s `answers`) takes that one down; a withdrawal takes all.
+ * A `helm.waiting-on-user` written before cards stacked (no `stacks`)
+ * replaced whatever card stood, and is read so. Null when nothing changed.
+ */
+export function foldApprovals(
+  cards: readonly StandingApproval[],
+  record: Pick<EventRecord, "kind" | "seq" | "native">,
+): StandingApproval[] | null {
+  const native = isRecord(record.native) ? record.native : null;
+  if (record.kind === "helm.prompt") {
+    const answers = native?.answers;
+    if (typeof answers !== "number") return null;
+    return cards.some((each) => each.seq === answers)
+      ? cards.filter((each) => each.seq !== answers)
+      : null;
+  }
+  if (record.kind !== "helm.waiting-on-user") return null;
+  if (native?.withdrawn) return cards.length ? [] : null;
+  const approve = native && isRecord(native.approve)
+    ? (native.approve as unknown as ApprovalAsk)
+    : undefined;
+  const kept = native?.stacks === true ? [...cards] : [];
+  if (!isStandingAsk(approve)) {
+    return kept.length === cards.length ? null : kept;
+  }
+  return [
+    ...kept.filter((each) => each.approve.act !== approve!.act),
+    { seq: record.seq, approve: approve! },
+  ];
+}
+
 const ATTENTION_KINDS = new Set([
   "assistant",
   "helm.prompt",
@@ -267,6 +314,8 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
         if (typeof answers === "number") {
           state.answeredSeq = Math.max(state.answeredSeq ?? 0, answers);
         }
+        const cards = foldApprovals(state.approvals ?? [], record);
+        if (cards) state.approvals = cards;
         return true;
       }
       case "helm.waiting-on-user": {
@@ -280,6 +329,8 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
         const dream = native && typeof native.dream === "string"
           ? native.dream
           : undefined;
+        const cards = foldApprovals(state.approvals ?? [], record);
+        if (cards) state.approvals = cards;
         state.waiting = {
           seq: record.seq,
           action: String(native?.action ?? ""),

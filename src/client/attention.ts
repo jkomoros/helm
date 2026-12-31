@@ -40,9 +40,23 @@ export function rowTone(
  * to decide on. Null when it waits on nothing of the kind.
  */
 export function asksLabel(
-  session: Pick<SessionRecord, "asks" | "awaits" | "question">,
+  session:
+    & Pick<SessionRecord, "asks" | "awaits" | "question">
+    & Partial<Pick<SessionRecord, "approvals">>,
 ): string | null {
   if (!session.asks) return null;
+  const cards = session.approvals?.length ?? 0;
+  const label = asksLabelOf(session);
+  // Several Approve cards: say how many, so none hides behind another.
+  // First, so a clipped row still shows it.
+  return cards > 1 && label !== null
+    ? `${cards} Approve cards · ${label}`
+    : label;
+}
+
+function asksLabelOf(
+  session: Pick<SessionRecord, "asks" | "awaits" | "question">,
+): string | null {
   switch (session.awaits?.kind) {
     case "action":
       if (session.awaits.send) {

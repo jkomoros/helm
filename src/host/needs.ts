@@ -10,6 +10,7 @@
 
 import { lifecycleNeedsYou, quiet } from "../shared/attention.ts";
 import { foldedAsks } from "./folded-asks.ts";
+import { isStandingAsk } from "./folds.ts";
 import {
   BROWSER_ACT,
   type HeldAct,
@@ -292,6 +293,8 @@ export function needsFor(
             ],
             data: { config: awaits.approve.config },
           });
+        } else if (session.approvals?.length && isStandingAsk(awaits.approve)) {
+          // Its Approve cards, each an item of its own: below.
         } else if (awaits.approve) {
           items.push({
             id: `action:${session.id}`,
@@ -379,6 +382,32 @@ export function needsFor(
             { id: "reply", label: "Reply", primary: true },
             { id: "done", label: "Mark done" },
           ],
+        });
+      }
+    }
+
+    // Each standing Approve card is an item, answered on its own.
+    if (session.asks && !isFolded) {
+      for (const card of session.approvals ?? []) {
+        items.push({
+          id: `approval:${session.id}:${card.seq}`,
+          workspace: ws,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          kind: "approval",
+          title: card.approve.act,
+          ...(card.approve.detail ? { detail: card.approve.detail } : {}),
+          createdAt: session.updatedAt,
+          actions: [
+            { id: "approve", label: "Approve", primary: true },
+            { id: "reply", label: "Reply" },
+            {
+              id: "done",
+              // Done is the session's: it takes all its cards down.
+              label: session.approvals!.length > 1 ? "Dismiss all" : "Dismiss",
+            },
+          ],
+          data: { approve: card.approve, seq: card.seq },
         });
       }
     }

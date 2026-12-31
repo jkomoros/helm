@@ -417,7 +417,7 @@ import {
   type Attention,
   attentionOf,
   byWords,
-  standingApproval,
+  standingApprovals,
 } from "./attention.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
@@ -2397,6 +2397,20 @@ export class AgentHost implements HostApi {
     return { text: outcome.stdout };
   }
 
+  /**
+   * The act of an Approve card by its event's seq, standing or not: a tap
+   * on a card the agent has since asked again answers the one that
+   * replaced it, the same act.
+   */
+  #cardAct(sessionId: string, seq: number): { act: string } | undefined {
+    const event = this.#store.event(sessionId, seq);
+    if (event?.kind !== WAITING_ON_USER_KIND) return undefined;
+    const approve = (event.native as WaitingOnUserEvent | null)?.approve;
+    return approve && typeof approve.act === "string"
+      ? { act: approve.act }
+      : undefined;
+  }
+
   /** The watch of sessions' own waits, for tests. Pages go through `HostApi`. */
   get waitWatch(): WaitWatch {
     return this.#waits;
@@ -2440,11 +2454,7 @@ export class AgentHost implements HostApi {
       base.awaits?.kind === "action" && base.awaits.browser &&
       this.#handOverSeq(session.id) === null
     ) {
-      return {
-        unread: base.unread,
-        asks: false,
-        ...(base.lifecycle ? { lifecycle: base.lifecycle } : {}),
-      };
+      return cardsAlone(base, true);
     }
     // A question by its last words while a session it proposed waits for
     // the user's tap is that same decision ("can you start it?"): the
@@ -2469,9 +2479,10 @@ export class AgentHost implements HostApi {
     if (
       session.archived || status === "working" || !state || !this.#waits
     ) return base;
+    // Its Approve cards stand whatever else it waits on.
     if (
       this.#waits.openOf(session.id) && !this.#waits.waitsOnUser(session.id)
-    ) return { unread: base.unread, asks: false };
+    ) return cardsAlone(base, false);
     if (base.awaits?.kind === "action") return base;
     const deadline = this.#waits.deadlineOf(session.id, state);
     return deadline
@@ -4923,7 +4934,11 @@ export class AgentHost implements HostApi {
         WAITING_ON_USER_KIND,
         "system",
         `Waiting on you: ${action}`,
-        { action, browser: { origin, why } } satisfies WaitingOnUserEvent,
+        {
+          action,
+          browser: { origin, why },
+          stacks: true,
+        } satisfies WaitingOnUserEvent,
       ),
     );
     this.#updateSession(sessionId, {}, false);
@@ -10166,13 +10181,27 @@ export class AgentHost implements HostApi {
     // told when a message is not that answer, and when the user took the
     // card down unanswered, so it never says a card stands that does not.
     const attention = this.#store.attention(sessionId);
-    const approval = origin.kind === "human"
-      ? standingApproval(attention)
-      : null;
-    const answers = approval?.state === "open" && ask.answersApproval
-      ? approval.seq
+    const cards = origin.kind === "human" ? standingApprovals(attention) : [];
+    const open = cards.filter((each) => each.state === "open");
+    // The card it was sent from, or, from a page that does not say which,
+    // the newest.
+    // The card it was sent from; if the agent asked that act again since,
+    // the card that replaced it, which is the same act.
+    const sentFrom = ask.approvalSeq !== undefined
+      ? cards.find((each) => each.seq === ask.approvalSeq) ??
+        this.#cardAct(sessionId, ask.approvalSeq)
       : undefined;
-    const stands = approval?.state === "open" && answers === undefined;
+    const answered = ask.answersApproval
+      ? (ask.approvalSeq !== undefined
+        ? open.find((each) =>
+          each.seq === ask.approvalSeq ||
+          (sentFrom !== undefined && each.act === sentFrom.act)
+        )
+        : open.at(-1))
+      : undefined;
+    const answers = answered?.seq;
+    const standing = open.filter((each) => each !== answered);
+    const stands = standing.length > 0 && answers === undefined;
     // The user's word ends the session's own wait, and the agent is told.
     const waited = origin.kind === "human"
       ? this.#waits.userSpoke(sessionId, issuedBy)
@@ -10182,20 +10211,39 @@ export class AgentHost implements HostApi {
       text = `${text}\n\n(This ends your wait for: ${waited}. Call ` +
         `park_until again if still blocked.)`;
     }
+    const named = (list: typeof cards) =>
+      list.map((each) => `“${each.act}”`).join(", ");
     if (stands) {
       typed ??= text;
-      text = `${text}\n\n(Your Approve card for “${approval!.act}” still ` +
-        `stands in Needs you: this message is not an answer to it. If it ` +
-        `is no longer needed, take it back with park_until and conditions ` +
-        `[].)`;
-    } else if (
-      approval?.state === "dismissed" && attention &&
+      text = standing.length === 1
+        ? `${text}\n\n(Your Approve card for ${named(standing)} still ` +
+          `stands in Needs you: this message is not an answer to it. If it ` +
+          `is no longer needed, take it back with park_until and conditions ` +
+          `[].)`
+        : `${text}\n\n(Your ${standing.length} Approve cards still stand ` +
+          `in Needs you: ${named(standing)}. This message answers none of ` +
+          `them. If they are no longer needed, take them back with ` +
+          `park_until and conditions [].)`;
+    } else if (answered && standing.length > 0) {
+      typed ??= text;
+      text = `${text}\n\n(This answers your Approve card for ` +
+        `“${answered.act}”. ${
+          standing.length === 1 ? "This one still stands" : "These still stand"
+        }, each to be answered on its own: ${named(standing)}.)`;
+    }
+    const dismissed = cards.filter((each) => each.state === "dismissed");
+    if (
+      dismissed.length > 0 && attention &&
       attention.lastPromptSeq < attention.doneSeq
     ) {
       typed ??= text;
-      text = `${text}\n\n(The user took your Approve card for ` +
-        `“${approval.act}” down without answering it: it no longer stands. ` +
-        `Call request_approval again if you still need their go.)`;
+      text = dismissed.length === 1
+        ? `${text}\n\n(The user took your Approve card for ` +
+          `${named(dismissed)} down without answering it: it no longer ` +
+          `stands. Call request_approval again if you still need their go.)`
+        : `${text}\n\n(The user took your Approve cards for ` +
+          `${named(dismissed)} down without answering them: they no longer ` +
+          `stand. Call request_approval again for each you still need.)`;
     }
     this.#recordPrompt(
       session,
@@ -13312,9 +13360,7 @@ export class AgentHost implements HostApi {
           WAITING_ON_USER_KIND,
           "system",
           `Waiting on you: ${action}`,
-          {
-            action,
-          } satisfies WaitingOnUserEvent,
+          { action, stacks: true } satisfies WaitingOnUserEvent,
         ),
       );
     }
@@ -14339,16 +14385,44 @@ function imagesOf(attached: SavedAttachment[]): { images?: string[] } {
 /** What a prompt says of its own answer: a button's, or one to be told of. */
 type PromptAsk = Pick<
   PromptCommand,
-  "quick" | "flagged" | "guessed" | "answersApproval"
+  "quick" | "flagged" | "guessed" | "answersApproval" | "approvalSeq"
 >;
 
 function promptAsk(command: PromptCommand): PromptAsk {
   return {
     ...(command.quick === true ? { quick: true } : {}),
     ...(command.answersApproval === true ? { answersApproval: true } : {}),
+    ...(command.answersApproval === true &&
+        typeof command.approvalSeq === "number"
+      ? { approvalSeq: command.approvalSeq }
+      : {}),
     ...(command.flagged === true ? { flagged: true } : {}),
     ...(typeof command.guessed === "boolean"
       ? { guessed: command.guessed }
       : {}),
+  };
+}
+
+/**
+ * What a session has for the human once what it waits on otherwise no
+ * longer asks: its standing Approve cards alone, each still waiting on the
+ * user, the newest as `awaits`; or nothing that asks.
+ */
+function cardsAlone(base: Attention, lifecycle: boolean): Attention {
+  const newest = base.approvals?.at(-1);
+  return {
+    unread: base.unread,
+    asks: !!newest,
+    ...(newest
+      ? {
+        awaits: {
+          kind: "action",
+          action: `Approve: ${newest.approve.act}`,
+          approve: newest.approve,
+        },
+        approvals: base.approvals,
+      }
+      : {}),
+    ...(lifecycle && base.lifecycle ? { lifecycle: base.lifecycle } : {}),
   };
 }

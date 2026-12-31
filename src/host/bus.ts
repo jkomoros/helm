@@ -86,7 +86,7 @@ import {
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
-import { attentionOf, standingApproval } from "./attention.ts";
+import { attentionOf, cardsLine, standingApprovals } from "./attention.ts";
 import { BusLedger } from "./bus-ledger.ts";
 import { decides } from "./folded-asks.ts";
 import { type HeldProposal, proposalOf, proposalWhere } from "./proposal.ts";
@@ -792,10 +792,14 @@ sessions at once. ${choice}
   "that needs your go" in prose alone: the card is how the user sees it
   and approves it, in your session and under Needs you, even when you
   have a parent. Approve reaches you as the user's "Approved: <act>".
-  The card stands until the user answers it from the card or presses
-  Done, or you replace it or take it back (park_until with conditions
-  []): a message of theirs about something else leaves it standing, and
-  helm notes so on that message.
+  Cards stack: each act is a card of its own, approved on its own, so
+  ask once per act (two pull requests, two cards); asking the same act
+  again replaces only its own card. A card stands until the user answers
+  it from the card or presses Done, or you take your cards back
+  (park_until with conditions []): a message of theirs about something
+  else leaves it standing, and helm notes so on that message. Before you
+  tell anyone a card waits on the user, check it stands: the tool's reply
+  lists your cards, and read_session lists any session's.
 - One exception, which the user has pre-authorized: a red main you own
   (your merge broke it, or you took its fix) is not left waiting on them.
   The pull request that fixes it (a fix forward or a revert, and nothing
@@ -1921,10 +1925,13 @@ export class Bus {
           "session and under Needs you, whether or not you have a parent: " +
           "the user approves, not your parent. Approve reaches you as the " +
           'user\'s message "Approved: <act>"; or they tell you something ' +
-          "else. The card stands until the user answers it from the card " +
-          "or presses Done, or you replace it or take it back (park_until " +
-          "with conditions []); a message of theirs about something else " +
-          "leaves it standing. Call it before you end a turn that waits " +
+          "else. Cards stack: each act is a card of its own, with its own " +
+          "Approve, so call it once per act; the same act asked again " +
+          "replaces only its own card. A card stands until the user " +
+          "answers it from the card or presses Done, or you take your " +
+          "cards back (park_until with conditions []); a message of theirs " +
+          "about something else leaves it standing. The reply lists every " +
+          "card you have standing. Call it before you end a turn that waits " +
           "on their go, and never leave that in prose alone. It grants no permission: you " +
           "still act within your own. Not for merging the fix of a red " +
           "main you own: that is pre-authorized once it is green.",
@@ -3286,10 +3293,17 @@ export class Bus {
     if (scope !== "family" && scope !== "all") {
       throw new BusError('scope is "family" or "all".');
     }
-    const line = (relation: string, session: StoredSession) =>
-      `- ${relation}: ${label(session)} status=${session.status}` +
-      `${session.archived ? " archived" : ""} mode=${session.mode} ` +
-      `cwd=${session.cwd}`;
+    const line = (relation: string, session: StoredSession) => {
+      const cards = this.#openCards(session.id);
+      return `- ${relation}: ${label(session)} status=${session.status}` +
+        `${session.archived ? " archived" : ""} mode=${session.mode} ` +
+        `cwd=${session.cwd}` +
+        (cards.length
+          ? ` · Approve cards standing: ${
+            cards.map((each) => `“${each.act}”`).join(", ")
+          }`
+          : "");
+    };
     const childLine = (child: StoredSession) => {
       const spoke = this.#userSpoke(caller, child);
       return line("child", child) + (spoke ? ` · ${spoke}` : "");
@@ -3591,6 +3605,7 @@ export class Bus {
       }: status=${target.status}` +
       `${target.statusDetail ? ` (${target.statusDetail})` : ""}, ` +
       `mode=${target.mode}, cwd=${target.cwd}`,
+      this.#cardsOf(target.id),
       ...(relation === "child"
         ? [
           this.#userSpoke(caller, target) ??
@@ -3602,6 +3617,30 @@ export class Bus {
         ? []
         : ["", "Final message:", agentWritten(this.#finalText(target))]),
     ].join("\n");
+  }
+
+  /**
+   * A session's Approve cards that wait on the user now, oldest first:
+   * none for an archived one.
+   */
+  #openCards(sessionId: string): { seq: number; act: string }[] {
+    if (this.#port.store.session(sessionId)?.archived) return [];
+    return standingApprovals(this.#port.store.attention(sessionId))
+      .filter((each) => each.state === "open");
+  }
+
+  /**
+   * read_session's line of a session's Approve cards, so a session can
+   * check one stands before telling the user it waits there.
+   */
+  #cardsOf(sessionId: string): string {
+    const cards = this.#openCards(sessionId);
+    return cards.length === 0
+      ? "Approve cards standing: none."
+      : `Approve cards standing (${cards.length}), each with its own ` +
+        `Approve in its overview and Needs you: ${
+          cards.map((each) => `“${each.act}”`).join(", ")
+        }.`;
   }
 
   async #wait(callerId: string, args: Record<string, unknown>) {
@@ -4580,37 +4619,12 @@ export class Bus {
         }
       }
     }
-    // A new card on the user replaces a standing Approve card: the agent
-    // is told, so it does not say the old one still stands.
-    // Those with a draft or an approval of their own say it themselves.
-    const replacing = options.approve || options.send
-      ? null
-      : standingApproval(this.#port.store.attention(caller.id));
-    let result: string;
     try {
-      result = await this.#port.park(caller, args, options);
+      return await this.#port.park(caller, args, options);
     } catch (error) {
       if (error instanceof WaitError) throw new BusError(error.message);
       throw error;
     }
-    return `${result}${this.#replacedApproval(caller.id, replacing)}`;
-  }
-
-  /**
-   * "This replaces your Approve card…", when the card standing before a
-   * call is no longer the session's newest; else nothing.
-   */
-  #replacedApproval(
-    sessionId: string,
-    before: ReturnType<typeof standingApproval>,
-  ): string {
-    const now = this.#port.store.attention(sessionId)?.waiting;
-    return before?.state === "open" && !!now && now.seq !== before.seq &&
-        !now.withdrawn
-      ? `\nThis replaces your Approve card for “${before.act}”, which is ` +
-        "no longer in Needs you: call request_approval again if you still " +
-        "need that go."
-      : "";
   }
 
   /** Shorthand for a wait on the user alone. */
@@ -4638,7 +4652,6 @@ export class Bus {
           "draft to copy, edit and mark Sent.",
       );
     }
-    const replacing = standingApproval(this.#port.store.attention(caller.id));
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action }],
       summary: action.slice(0, MAX_SUMMARY),
@@ -4646,7 +4659,7 @@ export class Bus {
     return "Noted. When this turn ends, helm lists this session under Needs " +
       "you with that action, until the user replies or presses Done. Say " +
       "what you are waiting on in your final message too, and end your " +
-      `turn.${this.#replacedApproval(caller.id, replacing)}`;
+      "turn.";
   }
 
   /** A wait on the user's go for one act. */
@@ -4690,12 +4703,16 @@ export class Bus {
     return "Noted. When this turn ends, helm shows the user an Approve card " +
       "for this, in this session and under Needs you. Approve comes to you " +
       `as the user's message "Approved: ${act}"; do the act then, within ` +
-      "your own permissions. The card stands until they answer it from the " +
-      "card or press Done, or you replace it or take it back with " +
-      "park_until and conditions []: a message of theirs about something " +
-      "else leaves it standing, and helm says so on that message, or tells " +
-      "you if they took it down unanswered. Say in your final message what " +
-      "waits on their go, and end your turn.";
+      "your own permissions. Cards stack: each act is a card of its own, " +
+      "answered on its own, and asking the same act again replaces only " +
+      "its own card. A card stands until the user answers it from the " +
+      "card or presses Done, or you take your cards back with park_until " +
+      "and conditions []: a message of theirs about something else leaves " +
+      "it standing, and helm says so on that message, or tells you if they " +
+      "took it down unanswered. " +
+      `${cardsLine(this.#port.store.attention(caller.id))} Say in your ` +
+      "final message what waits on their go, naming each card, and end " +
+      "your turn.";
   }
 
   /**
@@ -4732,7 +4749,6 @@ export class Bus {
     }
     const act = `Hand this off to “${oneLine(target.title)}”`
       .slice(0, MAX_APPROVAL_ACT);
-    const replacing = standingApproval(this.#port.store.attention(caller.id));
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action: act }],
       summary: act.slice(0, MAX_SUMMARY),
@@ -4747,8 +4763,7 @@ export class Bus {
       `off sends ${label(target)} this session's original request, as the ` +
       "user's words, with your reason, and archives this session; Keep " +
       "comes to you as the user's message to carry on here. Say so in " +
-      "your final message, and end your turn." +
-      this.#replacedApproval(caller.id, replacing);
+      "your final message, and end your turn.";
   }
 
   /**
@@ -4793,7 +4808,6 @@ export class Bus {
     }
     const fromLabel = on?.label ?? current ?? "its default model";
     const act = `Switch to ${model.label}`.slice(0, MAX_APPROVAL_ACT);
-    const replacing = standingApproval(this.#port.store.attention(caller.id));
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action: `${act}?` }],
       summary: `${act}?`.slice(0, MAX_SUMMARY),
@@ -4808,8 +4822,7 @@ export class Bus {
       `"${act}?", with your reason. Switch changes your model before your ` +
       `next turn, and tells you; Keep tells you the user kept ` +
       `${fromLabel}. Say so in a line in your final message, and end your ` +
-      `turn, or carry on until it suits you.` +
-      this.#replacedApproval(caller.id, replacing);
+      `turn, or carry on until it suits you.`;
   }
 
   /**
@@ -4838,7 +4851,6 @@ export class Bus {
     const keys = config.diff.map((row) => row.path);
     const act = `Change helm.config.json: ${keys.join(", ")}`
       .slice(0, MAX_APPROVAL_ACT);
-    const replacing = standingApproval(this.#port.store.attention(caller.id));
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action: `${act}?` }],
       summary: "Apply a change to helm.config.json?".slice(0, MAX_SUMMARY),
@@ -4853,8 +4865,7 @@ export class Bus {
         : "") +
       `Apply writes it and tells you "Applied"; helm then restarts to load ` +
       `it once no session is mid-turn. Decline tells you no. Say so in a ` +
-      `line in your final message, and end your turn, or carry on.` +
-      this.#replacedApproval(caller.id, replacing);
+      `line in your final message, and end your turn, or carry on.`;
   }
 
   /**
@@ -4981,7 +4992,6 @@ export class Bus {
       }
     }
     const action = `Send ${to} a message on ${via}`;
-    const replacing = standingApproval(this.#port.store.attention(caller.id));
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action }],
       summary: action.slice(0, MAX_SUMMARY),
@@ -4991,7 +5001,7 @@ export class Bus {
       "of yours before it. You do not send it. " +
       "Their reply, if they pass it on, comes to you as a message from " +
       "the user. Say in your final message that a message waits to be " +
-      `sent, and end your turn.${this.#replacedApproval(caller.id, replacing)}`;
+      "sent, and end your turn.";
   }
 
   async #archiveChild(
@@ -6721,12 +6731,20 @@ export class Bus {
     }
     const text = this.#finalText(fresh);
     const messageId = this.#port.newId();
-    const awaits = attentionOf(
+    const { awaits, approvals } = attentionOf(
       { ...fresh, status: "idle" },
       this.#port.store.attention(fresh.id),
-    ).awaits;
-    const awaitsApproval = awaits?.kind === "action" && awaits.approve
-      ? awaits.approve.act
+    );
+    // Every act it waits on the user's go for: each standing card, and a
+    // guess or hand-off of its newest wait, one a line.
+    const acts = [
+      ...(approvals ?? []).map((each) => each.approve.act),
+      ...(awaits?.kind === "action" && awaits.approve
+        ? [awaits.approve.act]
+        : []),
+    ];
+    const awaitsApproval = acts.length
+      ? [...new Set(acts)].join("\n")
       : undefined;
     const carried = ask && !parent.archived ? ask : null;
     if (carried) {

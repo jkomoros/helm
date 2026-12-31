@@ -22,8 +22,9 @@
  *     the go is the human's to give. Unlike the rest, a reply does not
  *     clear it: it stands until the human answers it from its card
  *     (Approve, Don't, or words from its box), says it is done, or the
- *     agent replaces it with a newer card or takes it back
- *     (`standingApproval`). A message about something else leaves it;
+ *     agent asks the same act again or takes its cards back
+ *     (`standingApprovals`). A message about something else leaves it.
+ *     Cards stack: each act asked is a card of its own;
  *   - its last words say it waits on the human's go ("that needs your
  *     go"), and it called neither: a guessed approval, for any session;
  *   - its last words hand the human a step to do by hand ("copy this brief
@@ -47,13 +48,21 @@
  * passing, a stage no longer failing).
  */
 
+import { isStandingAsk } from "./folds.ts";
 import type { AttentionState } from "./store.ts";
-import type { Awaits, LifecycleNotice, StoredSession } from "./types.ts";
+import type {
+  Awaits,
+  LifecycleNotice,
+  StandingApproval,
+  StoredSession,
+} from "./types.ts";
 
 export interface Attention {
   unread: boolean;
   asks: boolean;
   awaits?: Awaits;
+  /** Its standing Approve cards not said done, oldest first. */
+  approvals?: StandingApproval[];
   /** The sentence it asked, when it asks by its last words. */
   question?: string;
   lifecycle?: LifecycleNotice;
@@ -119,9 +128,12 @@ function attentionOfWords(
   const open = (seq: number) =>
     seq > state.doneSeq && seq > state.lastPromptSeq;
   const waiting = state.waiting;
+  // Each standing Approve card waits on the user on its own, whatever else
+  // they have said since, until answered from it or said done.
+  const approvals = cardsOf(state).filter((each) => each.seq > state.doneSeq);
+  const cards = approvals.length ? { approvals } : {};
   if (
-    waiting && !waiting.withdrawn &&
-    (isStanding(waiting) ? standsOpen(state, waiting.seq) : open(waiting.seq))
+    waiting && !waiting.withdrawn && !isStanding(waiting) && open(waiting.seq)
   ) {
     return {
       unread,
@@ -135,6 +147,20 @@ function attentionOfWords(
         ...(waiting.panel ? { panel: waiting.panel } : {}),
         ...(waiting.browser ? { browser: waiting.browser } : {}),
       },
+      ...cards,
+    };
+  }
+  const newest = approvals.at(-1);
+  if (newest) {
+    return {
+      unread,
+      asks: true,
+      awaits: {
+        kind: "action",
+        action: `Approve: ${newest.approve.act}`,
+        approve: newest.approve,
+      },
+      approvals,
     };
   }
   const marked = state.marked;
@@ -198,42 +224,61 @@ function attentionOfWords(
 
 type Waiting = NonNullable<AttentionState["waiting"]>;
 
-/**
- * An Approve card the agent asked for with `request_approval`: not a
- * hand-off, a model or a config change, whose cards have answers of their
- * own, and not a guess from its words.
- */
 function isStanding(waiting: Waiting): boolean {
-  const ask = waiting.approve;
-  return !!ask && !ask.guessed && !ask.step && !ask.handoff && !ask.model &&
-    !ask.config;
-}
-
-/** Not answered from its card, nor said done, since it was asked. */
-function standsOpen(state: AttentionState, seq: number): boolean {
-  return seq > state.doneSeq && seq > (state.answeredSeq ?? 0);
+  return isStandingAsk(waiting.approve);
 }
 
 /**
- * The session's Approve card (`request_approval`) and how it stands:
- * "open", still waiting on the human, whatever else they have said since;
- * "dismissed", taken down by the human's Done without an answer, so the
- * agent must ask again if it still needs the go. Null when it has none, it
- * was answered from its card, or the agent replaced or withdrew it.
+ * Its standing Approve cards, Done or not. A state from before cards
+ * stacked has none of its own: its one card is `waiting`, unless answered.
  */
-export function standingApproval(
+function cardsOf(state: AttentionState): StandingApproval[] {
+  if (state.approvals) return state.approvals;
+  const waiting = state.waiting;
+  return waiting && !waiting.withdrawn && isStanding(waiting) &&
+      waiting.seq > (state.answeredSeq ?? 0)
+    ? [{ seq: waiting.seq, approve: waiting.approve! }]
+    : [];
+}
+
+/** A standing Approve card, and how it stands (`standingApprovals`). */
+export interface CardStanding {
+  seq: number;
+  act: string;
+  state: "open" | "dismissed";
+}
+
+/**
+ * The session's Approve cards (`request_approval`), oldest first, and how
+ * each stands: "open", still waiting on the human, whatever else they have
+ * said since; "dismissed", taken down by the human's Done without an
+ * answer, so the agent must ask again if it still needs the go. One
+ * answered from its card, taken back, or replaced by the same act asked
+ * again is not listed.
+ */
+export function standingApprovals(
   state: AttentionState | undefined,
-): { seq: number; act: string; state: "open" | "dismissed" } | null {
-  const waiting = state?.waiting;
-  if (!state || !waiting || waiting.withdrawn || !isStanding(waiting)) {
-    return null;
-  }
-  if (waiting.seq <= (state.answeredSeq ?? 0)) return null;
-  return {
-    seq: waiting.seq,
-    act: waiting.approve!.act,
-    state: waiting.seq > state.doneSeq ? "open" : "dismissed",
-  };
+): CardStanding[] {
+  if (!state) return [];
+  return cardsOf(state).map((each) => ({
+    seq: each.seq,
+    act: each.approve.act,
+    state: each.seq > state.doneSeq ? "open" : "dismissed",
+  }));
+}
+
+/**
+ * "You have N Approve cards standing: …", for a tool result or a reply,
+ * from the cards open now; else that none stands.
+ */
+export function cardsLine(state: AttentionState | undefined): string {
+  const open = standingApprovals(state).filter((each) => each.state === "open");
+  if (!open.length) return "You have no Approve cards standing.";
+  const acts = open.map((each) => `“${each.act}”`).join(", ");
+  return open.length === 1
+    ? `You have 1 Approve card standing: ${acts}.`
+    : `You have ${open.length} Approve cards standing, each answered on its ` +
+      `own: ${acts}.`;
 }
 
 /**

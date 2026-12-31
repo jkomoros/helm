@@ -37,7 +37,7 @@ import {
 } from "./types.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
-import { standingApproval } from "./attention.ts";
+import { standingApprovals } from "./attention.ts";
 import { providerLabel, resumePrompt } from "./limit-stop.ts";
 import { outdatedResumePrompt } from "./cli-update.ts";
 import { networkResumePrompt } from "./network-stop.ts";
@@ -1087,21 +1087,26 @@ export class WaitWatch {
     }
     const now = this.#port.now();
     if (raw.length === 0) {
-      // A standing Approve card outlives its wait (a reply ends the wait,
-      // not the card), so stopping takes it back too.
-      const approval = standingApproval(
-        this.#port.store.attention(caller.id),
-      );
-      const tookBack = approval?.state === "open"
-        ? ` Took back your Approve card for “${approval.act}”: it is no ` +
-          `longer in Needs you.`
-        : "";
+      // Standing Approve cards outlive their wait (a reply ends the wait,
+      // not a card), so stopping takes them back too.
+      const cards = standingApprovals(this.#port.store.attention(caller.id))
+        .filter((each) => each.state === "open");
+      const acts = cards.map((each) => `“${each.act}”`).join(", ");
+      const tookBack = cards.length === 0
+        ? ""
+        : cards.length === 1
+        ? ` Took back your Approve card for ${acts}: it is no longer in ` +
+          `Needs you.`
+        : ` Took back your ${cards.length} Approve cards, for ${acts}: none ` +
+          `is in Needs you any more.`;
       if (tookBack) {
         this.#port.append(
           caller.id,
           helmEvent(
             WAITING_ON_USER_KIND,
-            `Took back: Approve: ${approval!.act}`,
+            `Took back: ${
+              cards.map((each) => `Approve: ${each.act}`).join("; ")
+            }`,
             { action: "", withdrawn: true } satisfies WaitingOnUserEvent,
           ),
         );
@@ -1223,6 +1228,8 @@ export class WaitWatch {
           `Waiting on you: ${action}`,
           {
             action,
+            // Earlier Approve cards stand beside this one.
+            stacks: true,
             ...(options.send ? { send: options.send } : {}),
             ...(options.approve ? { approve: options.approve } : {}),
             // Its card shows the item, with Accept and Drop.
@@ -2840,9 +2847,14 @@ export class WaitWatch {
     if (answer.verdict === "needs-user") {
       this.#port.append(
         sessionId,
-        helmEvent(WAITING_ON_USER_KIND, `Waiting on you: ${check.reason}`, {
-          action: `the judge of its wait asks you: ${check.reason}`,
-        }),
+        helmEvent(
+          WAITING_ON_USER_KIND,
+          `Waiting on you: ${check.reason}`,
+          {
+            action: `the judge of its wait asks you: ${check.reason}`,
+            stacks: true,
+          } satisfies WaitingOnUserEvent,
+        ),
       );
     }
     this.#port.changed(sessionId);
@@ -3148,7 +3160,8 @@ export class WaitWatch {
               action: `helm could not wake it (${
                 oneLine(why).slice(0, 200)
               }): send it a message to carry on`,
-            },
+              stacks: true,
+            } satisfies WaitingOnUserEvent,
           ),
         );
         this.#port.changed(sessionId);

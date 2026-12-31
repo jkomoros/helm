@@ -127,8 +127,11 @@ export interface DecisionsCtx {
     quoted?: { quote: string; seq?: number; mark?: number },
     files?: Attachment[],
     quick?: boolean,
-    /** Sent from a standing Approve card: it answers, and takes it down. */
-    answersApproval?: boolean,
+    /**
+     * Sent from a standing Approve card: it answers, and takes it down.
+     * The card's seq, when it has one, says which of several.
+     */
+    answersApproval?: boolean | number,
   ): Promise<boolean>;
   archive(session: SessionRecord, busy: string): Promise<void>;
   setRead(session: SessionRecord, state: "read" | "unread" | "done"): void;
@@ -259,6 +262,10 @@ function decisionsOf(
     // The chat offers it under the closing words instead: `#archiveLine`.
     view !== "chat" ? archiveDecision(ctx, session) : null,
     actionDecision(ctx, session),
+    // Each standing Approve card, with its own Approve.
+    ...(session.approvals ?? []).map((card) =>
+      approvalDecision(ctx, session, card.approve, card.seq)
+    ),
     deadlineDecision(ctx, session),
     // The dashboard holds no overview: a pitch or plan is opened there.
     view === "chat" ? markDecision(ctx, session) : null,
@@ -519,7 +526,10 @@ function actionDecision(
     return sendDecision(ctx, session, session.awaits.send);
   }
   if (session.awaits.approve) {
-    return approvalDecision(ctx, session, session.awaits.approve);
+    // Its standing Approve cards are cards of their own (`decisionsOf`).
+    return session.approvals?.length && standing(session.awaits.approve)
+      ? null
+      : approvalDecision(ctx, session, session.awaits.approve);
   }
   if (session.awaits.browser) {
     return handOverDecision(ctx, session, session.awaits.action);
@@ -716,22 +726,36 @@ function dreamDecision(
  * last words: Approve, which gives it the user's words "Approved: <act>"
  * and nothing more, Don't, and a box to tell it something else.
  */
+/**
+ * An Approve card the agent asked for with `request_approval`, which
+ * stands until answered from it: not a guess, a hand-off, a model or a
+ * config change.
+ */
+function standing(ask: ApprovalAsk): boolean {
+  return !ask.guessed && !ask.step && !ask.handoff && !ask.model &&
+    !ask.config;
+}
+
 function approvalDecision(
   ctx: DecisionsCtx,
   session: SessionRecord,
   ask: ApprovalAsk,
+  /** A standing card's seq: which of the session's cards it answers. */
+  seq?: number,
 ): Decision {
   if (ask.handoff) return handoffDecision(ctx, session, ask);
   if (ask.model) return modelDecision(ctx, session, ask);
   if (ask.config) return configDecision(ctx, session, ask);
-  const busy = `approve:${session.id}`;
+  const busy = seq === undefined
+    ? `approve:${session.id}`
+    : `approve:${session.id}:${seq}`;
   const words = newestWords(ctx, session);
   // A guessed act is the agent's sentence: quoted, not repeated. One it
   // asked for is named in the words themselves.
   const quoted = ask.guessed ? { quote: ask.act, seq: words.seq } : undefined;
   // One it asked for stands until answered from here: whatever else the
   // user tells it leaves the card up.
-  const answersCard = !ask.guessed && !ask.step;
+  const answersCard = !ask.guessed && !ask.step ? (seq ?? true) : false;
   const say = (text: string) => () => {
     ctx.tell(session, text, busy, quoted, [], true, answersCard);
   };
@@ -801,7 +825,7 @@ function approvalDecision(
       placeholder: "No, or tell it something else…",
       send: "Send",
       title: "Send it these words",
-      attach: ctx.replyFiles(`approve:${session.id}`),
+      attach: ctx.replyFiles(busy),
       run: (text, files) =>
         ctx.tell(session, text, busy, quoted, files, false, answersCard),
     },

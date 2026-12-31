@@ -14,6 +14,7 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import type { SessionRecord } from "../host/types.ts";
+import { asksCount } from "../shared/attention.ts";
 import { boardLine } from "./board-view.ts";
 import { icon } from "./icons.ts";
 import { ago } from "./remote-cpu.ts";
@@ -150,7 +151,11 @@ export function recentLine(session: SessionRecord): string {
 }
 
 export function dashboardView(ctx: DashboardCtx): TemplateResult {
-  const needs = ctx.needs.length;
+  // Each standing Approve card counts on its own.
+  const needs = ctx.needs.reduce(
+    (sum, each) => sum + asksCount(each.session),
+    0,
+  );
   return html`
     <main class="pane dashboard" aria-label="Dashboard">
       <header class="dash-head">

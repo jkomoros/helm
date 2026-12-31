@@ -4,7 +4,7 @@ import {
   attentionOf,
   awaitingGo,
   awaitingStep,
-  standingApproval,
+  standingApprovals,
 } from "../src/host/attention.ts";
 import { busInstructions, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { rig, settle } from "./bus-rig.ts";
@@ -204,7 +204,7 @@ Deno.test("the agent takes its card back with park_until and no conditions", asy
   await r.host.stop();
 });
 
-Deno.test("a newer card replaces the Approve card, and the agent is told", async () => {
+Deno.test("a card of another kind leaves the Approve card standing", async () => {
   const r = await rig();
   const { child } = await approving(r);
   await r.execute({ kind: "prompt", sessionId: child, text: "Unrelated." });
@@ -212,15 +212,14 @@ Deno.test("a newer card replaces the Approve card, and the agent is told", async
     action: "Clear the print bed",
   });
   assertEquals(call.isError, false, call.text);
-  assertStringIncludes(
-    call.text,
-    `This replaces your Approve card for “${ACT}”`,
-  );
+  assertEquals(call.text.includes("replaces"), false, call.text);
   r.finish(child, "Waiting on the bed.");
   await settle();
   const after = record(r, child);
   assertEquals(after.asks, true);
   assertEquals(after.awaits, { kind: "action", action: "Clear the print bed" });
+  assertEquals(after.approvals?.map((each) => each.approve.act), [ACT]);
+  assertEquals(approvalNeeds(r, child).map((each) => each.title), [ACT]);
   await r.host.stop();
 });
 
@@ -383,17 +382,20 @@ Deno.test("only an answer from its card, Done, or the agent takes an Approve car
     action: `Approve: ${ACT}`,
     approve,
   });
-  assertEquals(standingApproval(base), { seq: 5, act: ACT, state: "open" });
+  assertEquals(standingApprovals(base), [{ seq: 5, act: ACT, state: "open" }]);
   // Answered from its card.
   assertEquals(attentionOf(session, { ...base, answeredSeq: 5 }).asks, false);
-  assertEquals(standingApproval({ ...base, answeredSeq: 5 }), null);
+  assertEquals(standingApprovals({ ...base, answeredSeq: 5 }), []);
   // Done: down, and the agent is yet to be told.
   assertEquals(attentionOf(session, { ...base, doneSeq: 9 }).asks, false);
-  assertEquals(standingApproval({ ...base, doneSeq: 9 })?.state, "dismissed");
+  assertEquals(
+    standingApprovals({ ...base, doneSeq: 9 })[0]?.state,
+    "dismissed",
+  );
   // Taken back.
   const back = { ...base, waiting: { seq: 10, action: "", withdrawn: true } };
   assertEquals(attentionOf(session, back).asks, false);
-  assertEquals(standingApproval(back), null);
+  assertEquals(standingApprovals(back), []);
   // A plain action keeps its rule: a reply clears it.
   const plain = { ...base, waiting: { seq: 5, action: "Clear the bed" } };
   assertEquals(attentionOf(session, plain).asks, false);

@@ -65,6 +65,7 @@ export function waitingCount(
       parked?: boolean;
       wait?: { user: boolean };
       lifecycle?: { failed: boolean };
+      approvals?: readonly unknown[];
     }
   >,
   /** How many of a session's acts are held. */
@@ -74,8 +75,19 @@ export function waitingCount(
   for (const session of sessions) {
     if (session.archived || quiet(session)) continue;
     // A change that shipped is good news, not a count; a CI failure is one.
-    count += heldOf(session.id) + (session.asks ? 1 : 0) +
+    // Each standing Approve card counts: one answered leaves the others.
+    count += heldOf(session.id) + (session.asks ? asksCount(session) : 0) +
       (session.busVets ?? 0) + (lifecycleNeedsYou(session.lifecycle) ? 1 : 0);
   }
   return count;
+}
+
+/**
+ * How many things a session that asks waits on the user for: each of its
+ * standing Approve cards, else one.
+ */
+export function asksCount(
+  session: { approvals?: readonly unknown[] },
+): number {
+  return Math.max(1, session.approvals?.length ?? 0);
 }

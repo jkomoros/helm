@@ -55,7 +55,7 @@ Deno.test("two acts give two Approve cards, each in Needs you", async () => {
   assertEquals(after.asks, true);
   assertEquals(acts(r, child), [A, B]);
   assertEquals(approvalNeeds(r, child).map((each) => each.title), [A, B]);
-  assertEquals(asksLabel(after), `Approve: ${B} · 2 Approve cards`);
+  assertEquals(asksLabel(after), `2 Approve cards · Approve: ${B}`);
   await r.host.stop();
 });
 

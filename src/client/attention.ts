@@ -48,8 +48,9 @@ export function asksLabel(
   const cards = session.approvals?.length ?? 0;
   const label = asksLabelOf(session);
   // Several Approve cards: say how many, so none hides behind another.
+  // First, so a clipped row still shows it.
   return cards > 1 && label !== null
-    ? `${label} · ${cards} Approve cards`
+    ? `${cards} Approve cards · ${label}`
     : label;
 }
 

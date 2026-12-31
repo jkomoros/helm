@@ -992,6 +992,11 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       }
     }, true);
+    // Scrolling the overview brings unread words on screen, or takes them off.
+    this.addEventListener("scroll", () => this.#unreadPill(), {
+      capture: true,
+      passive: true,
+    });
     this.addEventListener("need-older", () => this.#loadOlder());
     this.addEventListener("refill-bus", () => {
       const sessionId = this.#currentId;
@@ -8217,7 +8222,56 @@ export class HelmApp extends LitElement {
       );
       if (words) targets.set(words, key);
     }
+    // And what it said unprompted that they have not read: the card, or in
+    // Chat its turn's last words.
+    const replies = id ? this.#overviews.get(id)?.replies ?? [] : [];
+    for (const reply of replies) {
+      if (!reply.unread || reply.end <= 0) continue;
+      const key = `${id}:${reply.end}`;
+      for (
+        const element of this.querySelectorAll(
+          `.ov-card.latest[data-reply-end="${reply.end}"]`,
+        )
+      ) targets.set(element, key);
+      const words = said.findLast((element) =>
+        Number(element.dataset.quoteSeq) <= reply.end
+      );
+      if (words) targets.set(words, key);
+    }
     this.#seenWatcher.watch(targets);
+    this.#unreadPill();
+  }
+
+  /** The open overview's unread words that are not on screen now. */
+  #unreadOff(): HTMLElement[] {
+    const pane = this.querySelector<HTMLElement>(".pane.session .overview");
+    if (!pane || pane.offsetParent === null) return [];
+    const box = pane.getBoundingClientRect();
+    return [
+      ...pane.querySelectorAll<HTMLElement>(
+        ".answer-card:not(.seen), .ov-card.latest.unread",
+      ),
+    ].filter((card) => {
+      const rect = card.getBoundingClientRect();
+      return rect.top > box.bottom - 40 || rect.bottom < box.top + 20;
+    });
+  }
+
+  /**
+   * Shows the pill over the overview's foot while words the user has not
+   * read are off screen, so a tall card above never hides that they are
+   * there. Set on the element: nothing is drawn again.
+   */
+  #unreadPill(): void {
+    const pill = this.querySelector<HTMLElement>(
+      ".pane.session .overview .unread-pill",
+    );
+    if (!pill) return;
+    const off = this.#unreadOff();
+    pill.classList.toggle("show", off.length > 0);
+    pill.textContent = off.length > 1
+      ? `${off.length} unread replies ↓`
+      : "Unread reply ↓";
   }
 
   /** An answer was seen: acknowledged as Got it does, its card kept. */
@@ -8226,11 +8280,13 @@ export class HelmApp extends LitElement {
     const sessionId = key.slice(0, at);
     const end = Number(key.slice(at + 1));
     if (sessionId !== this.#currentId) return;
-    const answer = this.#overviews.get(sessionId)?.answers?.find((each) =>
-      each.end === end
-    );
-    if (!answer) return;
-    this.#seenAnswers.set(key, answer);
+    const overview = this.#overviews.get(sessionId);
+    const answer = overview?.answers?.find((each) => each.end === end);
+    if (!answer && !overview?.replies?.some((each) => each.end === end)) {
+      return;
+    }
+    // An answer's card stays, marked seen, until they leave the session.
+    if (answer) this.#seenAnswers.set(key, answer);
     this.requestUpdate();
     this.#command(
       { kind: "ack-answer", sessionId, answer: end },
@@ -9550,6 +9606,11 @@ export class HelmApp extends LitElement {
           key.startsWith(`${id}:`) ? [Number(key.slice(id.length + 1))] : []
         ),
       ),
+      showUnread: () =>
+        this.#unreadOff()[0]?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        }),
       dropSeen: (end) => {
         this.#seenAnswers.delete(`${id}:${end}`);
         this.requestUpdate();

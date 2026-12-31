@@ -80,3 +80,40 @@ export function turnSpoken(
   }
   return null;
 }
+
+/** The most messages of one turn the overview carries: its newest. */
+export const TURN_SAID_MAX = 12;
+
+/**
+ * Everything the agent said in the turn that ended at `ended`, oldest first:
+ * each whole message, the final one last (as `turnSpoken` gives it, so both
+ * name the same event). With `ended` left out, the turn still running: what
+ * it has said since the newest turn end. Never a delta, a thought or a
+ * sub-agent's words. Empty for a turn that said nothing.
+ *
+ * Why not the final message alone: an agent often gives its answer, calls a
+ * tool, and ends on a line about the tool. The answer is then not the final
+ * message, and a reader shown only that never sees it.
+ */
+export function turnSaid(
+  store: Pick<Store, "newestOfKinds" | "event">,
+  sessionId: string,
+  ended?: number,
+): SpokenMessage[] {
+  const began = ownTurnEnd(store, sessionId, ended);
+  const said: SpokenMessage[] = [];
+  for (
+    const event of ownNewest(store, sessionId, ["assistant"], ended, began)
+  ) {
+    const text = spokenText(event.native)?.trim();
+    if (text) said.unshift({ text, from: event.seq, to: event.seq });
+    if (said.length >= TURN_SAID_MAX) break;
+  }
+  if (ended === undefined) return said;
+  const final = turnSpoken(store, sessionId, ended);
+  if (!final) return said;
+  // The turn end carries the final message again: one of them, not both.
+  if (final.to === ended && said.at(-1)?.text === final.text) said.pop();
+  if (said.at(-1)?.to !== final.to) said.push(final);
+  return said;
+}

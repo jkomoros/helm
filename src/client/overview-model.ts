@@ -13,6 +13,7 @@ import type {
   OverviewMember,
   OverviewReply,
   OverviewTurn,
+  OverviewWords,
   PullSummary,
   SessionOverview,
   SessionStatus,
@@ -762,34 +763,21 @@ type Reply = ReturnType<typeof newestReply>;
 type Said = ReturnType<typeof lastSaid>;
 
 /**
- * The newest thing the agent said, unless a mark's card already shows it:
- * what streams now or is newer than the last finished turn's, else that.
+ * One turn's words as the overview draws them: what the host sent
+ * (`SessionOverview.replies`), or the message streaming in now.
  */
-export function latestReply(
-  overview: SessionOverview,
-  reply: Reply,
-):
-  | (Omit<OverviewReply, "at" | "turnsAgo"> & {
-    streaming: boolean;
-    turnsAgo?: number;
-  })
-  | null {
-  const latest = overview.latest;
-  const newer = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
-    ? reply
-    : null;
-  if (newer) {
-    return newer.streaming || !marked(overview, newer.seq) ? newer : null;
-  }
-  return latest && !marked(overview, latest.seq)
-    ? {
-      seq: latest.seq,
-      text: latest.text,
-      turnsAgo: latest.turnsAgo,
-      streaming: false,
-      ...(latest.reportedTo ? { reportedTo: latest.reportedTo } : {}),
-    }
-    : null;
+export interface ShownReply {
+  /** The turn end `ack-answer` names; 0 while its turn runs. */
+  end: number;
+  seq: number;
+  text: string;
+  at?: string;
+  turnsAgo?: number;
+  earlier?: OverviewWords[];
+  unread?: boolean;
+  running?: boolean;
+  reportedTo?: OverviewReply["reportedTo"];
+  streaming: boolean;
 }
 
 /**
@@ -856,11 +844,15 @@ export type OverviewSection =
 /**
  * The order of an overview, top to bottom: what the agent put to the user
  * (its marks) first, then assumptions, work and needs, and at the bottom,
- * above the composer, the conversation's newest: the user's message (only
- * until it is answered) and the agent's latest reply (only when no mark
- * shows it), the message before the reply to it. Above them both, the
- * answers to the user's messages they have not acknowledged, oldest first;
- * the latest reply, when it is one of those, is not drawn twice.
+ * above the composer, the conversation's newest: the answers to the user's
+ * messages they have not acknowledged, the user's newest message (only
+ * until it is answered), and what else the agent said.
+ *
+ * Which of the agent's words show is the host's to say (`answers` and
+ * `replies`, docs/overview.md "What the agent said"): nothing here drops
+ * one. The page adds only what it holds before the host can: the message
+ * streaming in. And it draws on the card being written (`writing`) the
+ * words that card will hold, not twice.
  */
 export function overviewLayout(
   overview: SessionOverview,
@@ -870,33 +862,65 @@ export function overviewLayout(
   pending: PendingMark | null = null,
 ): {
   sections: OverviewSection[];
-  reply: ReturnType<typeof latestReply>;
+  /** What the agent said beside its answers, oldest first. */
+  replies: ShownReply[];
+  /** The newest of `replies`. */
+  reply: ShownReply | null;
   /** The card the agent is writing, drawn among the marks. */
   writing: WritingMark | null;
   /** The user's message has no reply yet, and the agent is at work. */
   waiting: boolean;
   /**
-   * The reply shown is the turn before's last word, and a new turn is
-   * running: drawn folded, labelled as from the previous turn, so a question
-   * the user already answered does not read as asked now.
+   * The newest reply is an earlier turn's, the user has read it, and a new
+   * turn is running: drawn folded, labelled as from the previous turn, so a
+   * question the user already answered does not read as asked now. One they
+   * have not read stays open.
    */
   previous: boolean;
 } {
-  let shown = latestReply(overview, reply);
   const answers = overview.answers ?? [];
-  if (
-    shown && !shown.streaming &&
-    answers.some((answer) => answer.seq === shown!.seq)
-  ) {
-    shown = null;
+  let replies: ShownReply[] = (overview.replies ?? []).map((each) => ({
+    ...each,
+    streaming: false,
+  }));
+  const known = Math.max(
+    0,
+    ...replies.map((each) => each.seq),
+    ...answers.map((each) => each.seq),
+  );
+  if (reply?.streaming) {
+    // The running turn's whole messages so far go before the one streaming.
+    const running = replies.at(-1)?.running ? replies.pop()! : null;
+    replies.push({
+      end: 0,
+      seq: 0,
+      text: reply.text,
+      running: true,
+      streaming: true,
+      ...(running
+        ? {
+          earlier: [...(running.earlier ?? []), {
+            seq: running.seq,
+            text: running.text,
+          }],
+        }
+        : {}),
+    });
+  } else if (reply && reply.seq > known && !marked(overview, reply.seq)) {
+    // A whole message the page holds before the host's overview has it.
+    replies.push({
+      end: 0,
+      seq: reply.seq,
+      text: reply.text,
+      running: true,
+      streaming: false,
+    });
   }
   const writing = writingMark(overview, pending, reply);
-  // Its words are on the card being written, not twice.
-  if (
-    writing && shown && pending &&
-    (shown.streaming || shown.seq > pending.request)
-  ) {
-    shown = null;
+  if (writing && pending) {
+    replies = replies.filter((each) =>
+      !each.streaming && each.seq <= pending.request
+    );
   }
   const busy = status === "working" || status === "waiting";
   const sections: OverviewSection[] = [
@@ -910,23 +934,27 @@ export function overviewLayout(
     "work",
     "needs",
   ];
-  const answered = !!said && !!reply &&
-    (reply.streaming || reply.seq > said.seq);
+  const answered = !!said &&
+    ((!!reply && (reply.streaming || reply.seq > said.seq)) ||
+      known > said.seq);
   const showSaid = !!said && (!answered || busy);
   // The open answers, and the way to past ones once there are any.
   if (answers.length > 0 || (overview.answered ?? 0) > 0) {
     sections.push("answer");
   }
   if (showSaid && answered) sections.push("said");
-  if (shown) sections.push("reply");
+  if (replies.length > 0 || (overview.earlierUnread ?? 0) > 0) {
+    sections.push("reply");
+  }
   if (showSaid && !answered) sections.push("said");
+  const newest = replies.at(-1) ?? null;
   return {
     sections,
-    reply: shown,
+    replies,
+    reply: newest,
     writing,
     waiting: showSaid && !answered && busy,
-    previous: busy && !!shown && !shown.streaming &&
-      shown.seq <= (overview.latest?.seq ?? 0),
+    previous: busy && !!newest && !newest.running && !newest.unread,
   };
 }
 

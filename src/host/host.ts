@@ -402,7 +402,12 @@ import {
   TOOL_KINDS,
   withReport,
 } from "./overview.ts";
-import { ownTurnEnd, turnSpoken } from "./turns.ts";
+import {
+  ownTurnEnd,
+  type SpokenMessage,
+  turnSaid,
+  turnSpoken,
+} from "./turns.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   ACTIVITY_KINDS,
@@ -557,8 +562,10 @@ import {
   OVERAGE_KIND,
   type OverageEvent,
   type OverviewAnswer,
+  type OverviewMark,
   type OverviewProposal,
   type OverviewReply,
+  type OverviewSaid,
   PANEL_ACT,
   PANEL_DATA_MAX,
   PANEL_HTML_MAX,
@@ -881,6 +888,9 @@ const CLI_AUTO_UPDATE_MS = 30 * 60_000;
 const LANDING_REUSE_MS = 30_000;
 /** Turns looked back through for a session's newest reply. */
 const LATEST_LOOKBACK = 20;
+
+/** Unread unprompted turns an overview carries: older ones are counted. */
+const UNREAD_REPLIES_MAX = 4;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
@@ -1632,7 +1642,14 @@ export class AgentHost implements HostApi {
   /** Each session's phase as last pushed with its record, as JSON. */
   #phaseSent = new Map<string, string>();
   /** The newest final message of each session, by the turn end it ends. */
-  #latest = new Map<string, { ended: number; reply: OverviewReply | null }>();
+  #latest = new Map<
+    string,
+    { ended: number; reply: OverviewReply | null; end: number }
+  >();
+  /** What each turn the overview draws said, by session and turn end. */
+  #said = new Map<string, Map<number, SpokenMessage[]>>();
+  /** What the running turn has said, by its newest assistant event. */
+  #saying = new Map<string, { newest: number; said: SpokenMessage[] }>();
   /** The words of each session's pending answer, by its turn end. */
   /** Each session's open answers' words, by turn end: read once each. */
   #answers = new Map<string, Map<number, OverviewAnswer | null>>();
@@ -5364,12 +5381,14 @@ export class AgentHost implements HostApi {
     // A turn that said nothing (an error before a word, a stop) leaves the
     // newest reply where it was: look back through a few turns for it.
     let spoken = null;
+    let spokenEnd = 0;
     for (
       let end = ended, tries = 0;
       end > 0 && !spoken && tries < LATEST_LOOKBACK;
       tries++
     ) {
       spoken = turnSpoken(this.#store, sessionId, end);
+      spokenEnd = end;
       end = ownTurnEnd(this.#store, sessionId, end);
     }
     const event = spoken && this.#store.event(sessionId, spoken.to);
@@ -5381,46 +5400,160 @@ export class AgentHost implements HostApi {
         turnsAgo: fold.turnsSince(spoken.to),
       }
       : null;
-    this.#latest.set(sessionId, { ended, reply });
+    this.#latest.set(sessionId, { ended, reply, end: reply ? spokenEnd : 0 });
     return reply;
   }
 
+  /** What the turn that ended at `end` said, read once and kept in `keep`. */
+  #saidAt(
+    sessionId: string,
+    end: number,
+    keep: Map<number, SpokenMessage[]>,
+  ): SpokenMessage[] {
+    const said = this.#said.get(sessionId)?.get(end) ??
+      turnSaid(this.#store, sessionId, end);
+    keep.set(end, said);
+    return said;
+  }
+
   /**
-   * The answers to the user's messages they have not acknowledged, oldest
-   * first: each the final message of the turn that followed. A question
-   * session shows its answer its own way, so has none here.
+   * The agent's words the overview draws, decided here and nowhere else
+   * (docs/overview.md, "What the agent said"): the answers to the user's
+   * messages they have not acknowledged, and beside them every other turn
+   * whose words they have not read, the newest turn that said anything, and
+   * the running turn so far. Each with all the turn said, not its final
+   * message alone.
    */
-  #answersOf(
+  #wordsOf(
     session: StoredSession,
     fold: OverviewFold,
-  ): OverviewAnswer[] {
-    if (this.#question(session)) return [];
-    const was = this.#answers.get(session.id);
-    const now = new Map<number, OverviewAnswer | null>();
-    for (const pending of fold.pendingAnswers(this.#now())) {
-      const { end } = pending;
-      let answer = was?.get(end);
-      if (answer === undefined) {
-        const spoken = turnSpoken(this.#store, session.id, end);
-        const event = spoken && this.#store.event(session.id, spoken.to);
-        answer = spoken && event
-          ? {
-            end,
-            seq: spoken.to,
-            text: spoken.text,
-            at: event.ts,
-            asked: pending.asked.filter(Boolean).join(" · "),
-            ...(pending.flagged ? { flagged: true } : {}),
-            ...(asksUser(spoken.text) ? { asks: true } : {}),
-          }
-          : null;
-      }
-      now.set(end, answer);
+    latest: OverviewReply | null,
+    marks: OverviewMark[],
+  ): Pick<SessionOverview, "answers" | "replies" | "earlierUnread"> {
+    const id = session.id;
+    const question = this.#question(session);
+    const keep = new Map<number, SpokenMessage[]>();
+    const earlierOf = (said: SpokenMessage[]) =>
+      said.length > 1
+        ? {
+          earlier: said.slice(0, -1).map((each) => ({
+            seq: each.to,
+            text: each.text,
+          })),
+        }
+        : {};
+    // A question session draws no marks, so a marked turn answers there too.
+    const answers: OverviewAnswer[] = [];
+    for (const pending of fold.pendingAnswers(this.#now(), !question)) {
+      const said = this.#saidAt(id, pending.end, keep);
+      const final = said.at(-1);
+      const event = final && this.#store.event(id, final.to);
+      if (!final || !event) continue;
+      answers.push({
+        end: pending.end,
+        seq: final.to,
+        text: final.text,
+        at: event.ts,
+        asked: pending.asked.filter(Boolean).join(" · "),
+        ...(pending.flagged ? { flagged: true } : {}),
+        ...(asksUser(final.text) ? { asks: true } : {}),
+        ...earlierOf(said),
+      });
     }
-    this.#answers.set(session.id, now);
-    return [...now.values()].filter((each): each is OverviewAnswer =>
-      each !== null
+    const answering = new Set(answers.map((each) => each.end));
+    const replies: OverviewSaid[] = [];
+    const entry = (end: number, unread: boolean): OverviewSaid | null => {
+      const said = this.#saidAt(id, end, keep);
+      const final = said.at(-1);
+      const event = final && this.#store.event(id, final.to);
+      if (!final || !event) return null;
+      return {
+        end,
+        seq: final.to,
+        text: final.text,
+        at: event.ts,
+        turnsAgo: fold.turnsSince(final.to),
+        ...earlierOf(said),
+        ...(unread ? { unread: true } : {}),
+      };
+    };
+    // Unprompted turns the user has not read. A message they typed since
+    // has moved on from them; a sub-agent's words are its parent's to read;
+    // a marked turn's are on its mark's card.
+    const read = Math.max(this.#store.readSeq(id), fold.lastTyped);
+    const unread = session.parentId ? [] : fold.unpromptedSince(read).filter(
+      (end) => !answering.has(end) && (question || !fold.markedTurn(end)),
     );
+    let earlierUnread = 0;
+    for (const end of unread.reverse()) {
+      if (replies.length >= UNREAD_REPLIES_MAX) {
+        earlierUnread++;
+        continue;
+      }
+      const reply = entry(end, true);
+      if (reply) replies.unshift(reply);
+    }
+    // The newest turn that said anything, read or not, unless a card
+    // already shows it.
+    const newest = this.#latest.get(id)?.end ?? 0;
+    const onMark = (seq: number) =>
+      !question &&
+      marks.some((mark) =>
+        !!mark.source && seq >= mark.source.from &&
+        seq <= (mark.source.turnEnd ?? mark.source.to)
+      );
+    if (
+      latest && newest > 0 && !answering.has(newest) &&
+      !replies.some((each) => each.end === newest) && !onMark(latest.seq)
+    ) {
+      const reply = entry(newest, false);
+      if (reply) {
+        replies.push({
+          ...reply,
+          ...(latest.reportedTo ? { reportedTo: latest.reportedTo } : {}),
+        });
+        replies.sort((a, b) => a.end - b.end);
+      }
+    }
+    // What the running turn has said so far.
+    const saying = this.#sayingOf(id);
+    const last = saying.at(-1);
+    const event = last && this.#store.event(id, last.to);
+    if (last && event) {
+      replies.push({
+        end: 0,
+        seq: last.to,
+        text: last.text,
+        at: event.ts,
+        turnsAgo: 0,
+        running: true,
+        ...earlierOf(saying),
+      });
+    }
+    this.#said.set(id, keep);
+    return {
+      ...(answers.length > 0 ? { answers } : {}),
+      ...(replies.length > 0 ? { replies } : {}),
+      ...(earlierUnread > 0 ? { earlierUnread } : {}),
+    };
+  }
+
+  /** What the turn now running has said: read again only when it says more. */
+  #sayingOf(sessionId: string): SpokenMessage[] {
+    const newest = this.#store.newestOfKinds(
+      sessionId,
+      ["assistant"],
+      Number.MAX_SAFE_INTEGER,
+      1,
+    )[0]
+      ?.seq ?? 0;
+    const cached = this.#saying.get(sessionId);
+    if (cached?.newest === newest) return cached.said;
+    const said = newest > ownTurnEnd(this.#store, sessionId)
+      ? turnSaid(this.#store, sessionId)
+      : [];
+    this.#saying.set(sessionId, { newest, said });
+    return said;
   }
 
   /**
@@ -5541,14 +5674,15 @@ export class AgentHost implements HostApi {
       .map((id) => this.#store.session(id))
       .filter((each): each is StoredSession => !!each && !each.archived)
       .map(member);
+    const latest = withReport(
+      this.#latestOf(sessionId, root.fold),
+      root.fold.report,
+      session.parentId,
+    );
     const overview = composeOverview(
       root,
       this.#below(sessionId, true).map(member),
-      withReport(
-        this.#latestOf(sessionId, root.fold),
-        root.fold.report,
-        session.parentId,
-      ),
+      latest,
       this.#overviewOf(head.id).isParked() ? head.id : null,
       reviewers,
       this.#burnOfHead(head),
@@ -5556,11 +5690,10 @@ export class AgentHost implements HostApi {
         this.#proposalState(sessionId, childId, messageId),
       this.#boardLookup(),
     );
-    const answers = this.#answersOf(session, root.fold);
     const answered = this.#question(session) ? 0 : root.fold.answered.length;
     return {
       ...overview,
-      ...(answers.length > 0 ? { answers } : {}),
+      ...this.#wordsOf(session, root.fold, latest, overview.marks),
       ...(answered > 0 ? { answered } : {}),
     };
   }
@@ -11298,6 +11431,17 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Record<string, unknown> {
     this.#requireSession(sessionId);
+    // A turn the user did not prompt has no answer to take off: they have
+    // read what the session said up to it (`#wordsOf`). Nothing is logged.
+    const answers = this.#overviewOf(sessionId).answered;
+    if (
+      command.all !== true && fromHuman(command.issuedBy) &&
+      !answers.some((each) => each.end === command.answer)
+    ) {
+      this.#store.setReadSeq(sessionId, command.answer);
+      this.#overviewChanged(sessionId);
+      return {};
+    }
     try {
       const native = ackOf(
         command.answer,

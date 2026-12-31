@@ -7243,6 +7243,55 @@ button.plain.fam-more {
 }
 
 /* The latest reply is clamped to about eight lines: the chat has it whole. */
+/* What a turn said before its final message: quieter, a glimpse of each. */
+.ov-earlier {
+  margin-bottom: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.ov-earlier-words + .ov-earlier-words {
+  margin-top: 6px;
+}
+
+.ov-card.latest .ov-earlier-words.clamped {
+  max-height: none;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.ov-card.latest .ov-earlier-words.clamped > .ov-text {
+  max-height: 3.2em;
+  overflow: hidden;
+}
+
+.ov-card.latest.unread {
+  border-left: 3px solid var(--accent);
+}
+
+/* Unread words are off screen: the way to them, over the page's foot. */
+.unread-pill {
+  display: none;
+  position: sticky;
+  bottom: 4px;
+  margin: 8px auto 0;
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 25%);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.unread-pill.show {
+  display: block;
+}
+
 .ov-card.latest .clamped {
   max-height: 12em;
   overflow: hidden;

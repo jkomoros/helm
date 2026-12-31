@@ -844,6 +844,16 @@ export class Store {
         );
       });
     }
+    // How far the user has read what a session said unprompted (see
+    // `readSeq`). Every session from before counts as read.
+    if (!columns.has("read_seq")) {
+      this.#transaction(() => {
+        this.#db.exec(
+          "ALTER TABLE sessions ADD COLUMN read_seq INTEGER NOT NULL DEFAULT 0",
+        );
+        this.#db.exec("UPDATE sessions SET read_seq = last_seq");
+      });
+    }
     if (!columns.has("instructions")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN instructions TEXT");
     }
@@ -1499,6 +1509,27 @@ export class Store {
         id,
       );
     }
+  }
+
+  /**
+   * How far the user has read what the session said in turns they did not
+   * prompt: its log up to this seq has been on their screen, or they said
+   * Got it. The overview keeps what is after it (`host.ts`, `#saidOf`).
+   * Unlike `seen_seq`, opening the session does not move it.
+   */
+  readSeq(id: string): number {
+    const row = this.#get("SELECT read_seq FROM sessions WHERE id = ?", id);
+    return (row?.read_seq as number | undefined) ?? 0;
+  }
+
+  /** Moves `readSeq` forward; never back. */
+  setReadSeq(id: string, seq: number): void {
+    this.#run(
+      "UPDATE sessions SET read_seq = ? WHERE id = ? AND read_seq < ?",
+      seq,
+      id,
+      seq,
+    );
   }
 
   /** Records how far the human has seen a session and dealt with it. */

@@ -185,32 +185,33 @@ From the top:
    the answer's message in Chat, on screen for about 3 seconds in a focused,
    visible page (its top lines are enough) acknowledges itself through the same
    command; its card stays, marked "seen", until the user leaves the session, so
-   it does not vanish while read. An answer older than 12 hours
-   (`ANSWER_MAX_AGE_MS`) is no longer open, read or not: derived from the
-   answer's time, not an event, so the backlog from before this rule cleared
-   itself. At most the newest 3 cards show; older open ones fold into "+N
-   earlier answers". Those rules came from acking a day's worth of read answers
-   one by one. **Past answers (N)** over them, there once any message was ever
-   answered, even with every card acknowledged, opens a pager through every
-   answer back to the session's first, one at a time: what the user typed,
-   whole, and the answer (‹ older, › newer). The host keeps only the seqs
-   (`OverviewFold.answered`) and reads the words for a page of 20 when asked
-   (`answers`, `HostApi.answerHistory`). Two messages sent within one turn share
-   its final message, one card naming both. (Logs from before answers
-   accumulated, `ANSWERS_ACCUMULATE_SINCE`, keep the old rule: a new message
-   acknowledged the answers before it.) Only free text asks: words a button sent
-   (a quick answer, Done, Keep here, a push back, sent with `quick` on the
-   prompt) and a reject of an assumption are decisions, whose reply is the
-   latest reply alone. A turn that marked its final message (pitch, plan,
-   report) has no answer card, as the mark's card keeps it (a message that came
-   in after the turn's last tool call does not take the mark from it: Claude
-   answers that in a turn of its own); a question session shows its answer its
-   own way. While the latest reply is the answer's own words, only the answer
-   card is drawn. An answer that ends by asking (`asks`) has a box to answer it
-   in place, unless its question stands as an "Asks you" card already; what is
-   sent there is the user's message, which acknowledges it. The header folds the
-   card. Only an answer the user asked to be told of (sent with the composer's
-   bell, "Tell me when answered", or ⌘⇧↵: `flagged` on the prompt,
+   it does not vanish while read. An answer from before `UNREAD_KEPT_SINCE` that
+   is older than 12 hours (`ANSWER_MAX_AGE_MS`) is no longer open, read or not:
+   derived from the answer's time, not an event, so the backlog from before that
+   rule cleared itself. One since then does not expire: unread stays. At most
+   the newest 3 cards show; older open ones fold into "+N earlier answers".
+   Those rules came from acking a day's worth of read answers one by one. **Past
+   answers (N)** over them, there once any message was ever answered, even with
+   every card acknowledged, opens a pager through every answer back to the
+   session's first, one at a time: what the user typed, whole, and the answer (‹
+   older, › newer). The host keeps only the seqs (`OverviewFold.answered`) and
+   reads the words for a page of 20 when asked (`answers`,
+   `HostApi.answerHistory`). Two messages sent within one turn share its final
+   message, one card naming both. (Logs from before answers accumulated,
+   `ANSWERS_ACCUMULATE_SINCE`, keep the old rule: a new message acknowledged the
+   answers before it.) Only free text asks: words a button sent (a quick answer,
+   Done, Keep here, a push back, sent with `quick` on the prompt) and a reject
+   of an assumption are decisions, whose reply is the latest reply alone. A turn
+   that marked its final message (pitch, plan, report) has no answer card, as
+   the mark's card keeps it (a message that came in after the turn's last tool
+   call does not take the mark from it: Claude answers that in a turn of its
+   own); a question session, which draws no marks, has an answer card for a
+   marked turn too. While the latest reply is the answer's own words, only the
+   answer card is drawn. An answer that ends by asking (`asks`) has a box to
+   answer it in place, unless its question stands as an "Asks you" card already;
+   what is sent there is the user's message, which acknowledges it. The header
+   folds the card. Only an answer the user asked to be told of (sent with the
+   composer's bell, "Tell me when answered", or ⌘⇧↵: `flagged` on the prompt,
    `phase.answer.flagged`) gives the session's row a quiet "answer" chip, a 🔔
    on the card, and a quiet "answer ready" line in Needs you ("2 answers ready",
    `phase.answer.ready`, for more), until the user acknowledges it: opening the
@@ -321,6 +322,51 @@ selection (beside Comment), or "keep" in an agent message's ⋯ menu, pins the
 words to a Keepers list on the overview, each with copy and ✕ to unkeep. Each is
 a `helm.keeper` event (`src/host/keepers.ts`), folded by `OverviewFold`; the
 agent is not told.
+
+## What the agent said
+
+What the user hit: a turn gave its answer, called a tool, and ended on a line
+about the tool. The overview kept only that line. Elsewhere a wake's words
+replaced a reply nobody had read, a turn that started folded it shut, and a tall
+card pushed it off the screen with nothing to say it was there. Each was its own
+rule, some in the host and some in the page, and each could drop the words.
+
+So one rule, and one place that applies it. **What the agent says on the
+session's own thread stays on the overview until the user has had it on screen
+or said they have it; the newest turn's words are always there; and words off
+screen are announced.** The host decides (`#wordsOf` in `src/host/host.ts`); the
+page draws what it is sent and drops nothing (`overviewLayout`).
+
+- **A turn's words are all its messages**, not its final one (`turnSaid` in
+  `src/host/turns.ts`): never a thought, a delta or a sub-agent's. A card shows
+  the final message whole and those before it folded to their first lines
+  (`earlier`). Marks and bus reports still copy the final message.
+- **`answers`**: the answers to what the user typed, kept until acknowledged, as
+  above, now in question sessions as well.
+- **`replies`**: everything else. Each turn the user did not start (a wake, a
+  watcher, another session's message, a button's words) whose words they have
+  not read; the newest turn that said anything, read or not, unless an answer's
+  or a mark's card shows it; and the running turn's whole messages so far. The
+  page adds only the message streaming in, which it alone holds.
+- **Read** is one mark per session, `read_seq` in its row: how far the user has
+  read. A reply's card on screen for a few seconds (`seen.ts`), or its ✓, moves
+  it to that turn (`ack-answer` on a turn that answered nothing; no event is
+  logged). It is a high-water mark: reading a reply reads the unprompted ones
+  before it, which is the old "a newer reply replaces it", now only once seen. A
+  message the user types moves on from them too. Opening the session does not
+  move it. Answers keep their own acknowledgement, so a wake never reads one.
+- **Unread is never folded by a new turn.** Only a reply the user has read folds
+  to "from the previous turn" while the next runs.
+- **Off screen is announced**: a pill over the overview's foot ("Unread reply
+  ↓") shows while an unread card is outside the view, and scrolls to it.
+- Bounds: the newest 4 unread replies are sent, older ones counted
+  (`earlierUnread`); the newest shows and the rest fold into one line. A
+  sub-agent's words are its parent's to read: only its newest turn shows. The
+  agent's own marked turn is on its mark's card, final message only.
+
+Revisit if the earlier messages of turns turn out to be mostly narration that
+nobody opens (then fold them into one line), or if a session's row should say
+"unread" by this mark instead of by whether the session was opened.
 
 ## Status board
 

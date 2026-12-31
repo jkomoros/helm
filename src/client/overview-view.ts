@@ -23,6 +23,7 @@ import type {
   OverviewProgress,
   OverviewProposal,
   OverviewTurn,
+  OverviewWords,
   PlanItem,
   PullSummary,
   SessionOverview,
@@ -52,7 +53,6 @@ import {
   landingPulls,
   landingSummary,
   lastSaid,
-  latestReply,
   liftedMark,
   markOrder,
   newestReply,
@@ -60,6 +60,7 @@ import {
   overviewLayout,
   redline,
   settledLine,
+  type ShownReply,
   staleNote,
   statusLine,
   turnsAgo,
@@ -149,6 +150,8 @@ export interface OverviewContext {
    * the session, so a card does not vanish while it is being read.
    */
   seen?: ReadonlySet<number>;
+  /** Scrolls to the first unread words that are off screen. */
+  showUnread?: () => void;
   /** Takes a seen answer's card off now. */
   dropSeen?: (end: number) => void;
   /** The pager through every past answer, from the first. */
@@ -1062,8 +1065,87 @@ function markCards(
 const LONG_REPLY_LINES = 8;
 const LONG_REPLY_CHARS = 700;
 
+/**
+ * What a turn said before its final message, oldest first, so nothing it
+ * said is left off its card. One that says more than the final message is
+ * likely the turn's real answer (the final one a line about a tool it then
+ * called): it shows as the final message does. Any other is folded to its
+ * first lines until opened.
+ */
+function earlierWords(
+  earlier: OverviewWords[] | undefined,
+  final: string,
+  context: OverviewContext,
+): unknown {
+  if (!earlier?.length) return nothing;
+  return html`<div class="said-before">${
+    earlier.map((each) => {
+      const key = `earlier:${each.seq}`;
+      const open = context.open.has(key);
+      const main = each.text.length > final.length;
+      const long = main
+        ? each.text.split("\n").length > LONG_REPLY_LINES ||
+          each.text.length > LONG_REPLY_CHARS
+        : each.text.split("\n").length > 2 || each.text.length > 160;
+      return html`
+        <div class="said-before-words ${main ? "main" : ""} ${long && !open
+          ? "clamped"
+          : ""}">
+          <div class="ov-text" data-comment-on="reply" data-reply="${each
+            .seq}">${markdown(each.text, context.session.id)}</div>
+          ${long
+            ? html`<button class="plain more" @click="${() =>
+              context.toggle(key)}">${open ? "Less" : "More"}</button>`
+            : nothing}
+        </div>
+      `;
+    })
+  }</div>`;
+}
+
+/**
+ * What the agent said beside its answers (`overviewLayout`): the newest
+ * turn's words, and before them the unread ones of turns the user did not
+ * prompt, folded into one line until asked for.
+ */
+function replyCards(
+  replies: ShownReply[],
+  earlierUnread: number,
+  previous: boolean,
+  context: OverviewContext,
+): unknown {
+  // The running turn's words so far, the newest finished turn's, and before
+  // them the older unread ones.
+  const running = replies.at(-1)?.running ? replies.at(-1) : undefined;
+  const ended = running ? replies.slice(0, -1) : replies;
+  const newest = ended.at(-1);
+  const older = ended.slice(0, -1);
+  const count = older.length + earlierUnread;
+  const open = context.open.has("replies:earlier");
+  return html`
+    ${count > 0
+      ? html`
+        <button class="plain small answers-earlier replies-earlier"
+          aria-expanded="${open}"
+          title="What it said in turns you did not start, and have not read"
+          @click="${() => context.toggle("replies:earlier")}">${open
+            ? "Hide earlier unread replies"
+            : `+${count} earlier unread ${
+              count === 1 ? "reply" : "replies"
+            }`}</button>
+      `
+      : nothing}
+    ${open && earlierUnread > 0
+      ? html`<p class="muted replies-older">${earlierUnread} older: in Chat.</p>`
+      : nothing}
+    ${open ? older.map((each) => replyCard(each, context)) : nothing}
+    ${newest ? replyCard(newest, context, previous) : nothing}
+    ${running ? replyCard(running, context) : nothing}
+  `;
+}
+
 function replyCard(
-  reply: NonNullable<ReturnType<typeof latestReply>>,
+  reply: ShownReply,
   context: OverviewContext,
   /**
    * It is the turn before's last word and a new turn runs: folded to its
@@ -1075,8 +1157,7 @@ function replyCard(
   const open = context.open.has(key);
   if (previous) {
     const shut = !context.open.has(`${key}:previous`);
-    const latest = context.overview?.latest;
-    const at = latest?.seq === reply.seq ? latest.at : null;
+    const at = reply.at ?? null;
     return html`
       <article class="ov-card latest previous ${shut ? "shut" : ""}">
         <header>
@@ -1092,6 +1173,7 @@ function replyCard(
           </button>
         </header>
         ${shut ? nothing : html`
+          ${earlierWords(reply.earlier, reply.text, context)}
           <div class="ov-text" data-comment-on="reply"
             data-reply="${reply
               .seq}">${markdown(reply.text, context.session.id)}</div>
@@ -1103,21 +1185,27 @@ function replyCard(
   const answer = context.session.kind === "question";
   // A sub-agent's final message went to its parent: a report, not for the
   // user to answer.
-  const reportedTo = "reportedTo" in reply ? reply.reportedTo : undefined;
+  const reportedTo = reply.reportedTo;
   const long = !answer &&
     (reply.text.split("\n").length > LONG_REPLY_LINES ||
       reply.text.length > LONG_REPLY_CHARS);
+  const unread = reply.unread === true && reply.end > 0;
   return html`
     <article class="ov-card latest ${reply.streaming
       ? "streaming"
-      : ""} ${answer ? "answer" : ""}">
+      : ""} ${answer ? "answer" : ""} ${unread ? "unread" : ""}"
+      data-reply-end="${unread ? reply.end : nothing}">
       <header>
         <span class="mark-label unmarked">${reply.streaming
           ? answer ? "answering" : "replying"
+          : reply.running
+          ? "so far"
           : answer
           ? "answer"
           : reportedTo
           ? "report"
+          : unread
+          ? "unread reply"
           : "latest reply"}</span>
         ${reportedTo && !reply.streaming && !answer
           ? html`<span class="muted reported-to">to <a href="${
@@ -1129,11 +1217,21 @@ function replyCard(
               reportedTo.title
           }</a></span>`
           : nothing}
-        ${reply.turnsAgo !== undefined
+        ${reply.turnsAgo !== undefined && !reply.running
           ? html`<span class="muted">${turnsAgo(reply.turnsAgo)}</span>`
           : nothing}
         ${reply.streaming ? nothing : copyButton(reply.text, "card-copy")}
+        ${unread
+          ? html`
+            <button class="plain mark-dismiss" aria-label="Mark as read"
+              title="Read: it leaves the overview once a newer reply comes"
+              @click="${() => context.ackAnswer(reply.end)}">${icon(
+                "check",
+              )}</button>
+          `
+          : nothing}
       </header>
+      ${earlierWords(reply.earlier, reply.text, context)}
       ${reply.streaming
         ? html`<div class="ov-text streaming-text ${long ? "clamped" : ""}">${
           streamingMarkdown(reply.text, context.session.id)
@@ -1320,8 +1418,10 @@ function answerCard(
   const key = `answer:${answer.end}`;
   const folded = context.open.has(`${key}:fold`);
   const open = context.open.has(key);
-  const long = answer.text.split("\n").length > LONG_REPLY_LINES ||
-    answer.text.length > LONG_REPLY_CHARS;
+  // A question session's answer is the work: shown whole.
+  const long = context.session.kind !== "question" &&
+    (answer.text.split("\n").length > LONG_REPLY_LINES ||
+      answer.text.length > LONG_REPLY_CHARS);
   const ack = () =>
     seen ? context.dropSeen?.(answer.end) : context.ackAnswer(answer.end);
   // Its last words asking stand as an "Asks you" card already, with a box
@@ -1371,6 +1471,7 @@ function answerCard(
           title="Dismiss" @click="${ack}">${icon("x")}</button>
       </header>
       ${folded ? nothing : html`
+        ${earlierWords(answer.earlier, answer.text, context)}
         <div class="ov-text ${long && !open ? "clamped" : ""}"
           data-comment-on="reply" data-reply="${answer.seq}">${markdown(
             answer.text,
@@ -2537,7 +2638,6 @@ export function overviewView(given: OverviewContext): TemplateResult {
   if (question) {
     layout.sections = layout.sections.filter((each) => each !== "assumptions");
   }
-  const reply = layout.reply;
   const said = context.said;
   const parts: Record<string, () => unknown> = {
     marks: () => markCards(overview, context, layout.writing),
@@ -2548,7 +2648,13 @@ export function overviewView(given: OverviewContext): TemplateResult {
     said: () => saidBlock(said!, layout.waiting, context),
     answer: () =>
       answerCards(overview.answers ?? [], overview.answered ?? 0, context),
-    reply: () => replyCard(reply!, context, layout.previous),
+    reply: () =>
+      replyCards(
+        layout.replies,
+        overview.earlierUnread ?? 0,
+        layout.previous,
+        context,
+      ),
     progress: () => progressSection(overview.turn!, context),
   };
   const bottom = new Set(["answer", "said", "reply"]);
@@ -2599,6 +2705,8 @@ export function overviewView(given: OverviewContext): TemplateResult {
           parts[each]()
         )}
       </div>
+      <button class="pill small unread-pill" title="Show what it said that you have not read"
+        @click="${context.showUnread ?? (() => {})}">Unread reply ↓</button>
     </section>
   `;
 }

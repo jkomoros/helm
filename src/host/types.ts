@@ -1750,6 +1750,17 @@ export interface SessionOverview {
    */
   answers?: OverviewAnswer[];
   /**
+   * What else the agent said that the page shows, oldest first: each turn
+   * the user did not prompt whose words they have not read, the newest turn
+   * that said anything (read or not, unless an answer or a mark's card
+   * shows it), and the running turn's words so far. With `answers`, the
+   * whole of what the overview draws of the agent's words: the host
+   * decides, the page only draws. Left out when there is none.
+   */
+  replies?: OverviewSaid[];
+  /** Unread turns older than those in `replies`, not sent. Left out at 0. */
+  earlierUnread?: number;
+  /**
    * How many turns answered the user's messages, acknowledged or not: the
    * history its answer pager pages through (`answerHistory`). Left out at 0.
    */
@@ -2071,6 +2082,29 @@ export interface OverviewAnswer {
   flagged?: boolean;
   /** It ends by asking the user something: its card has a box to answer. */
   asks?: boolean;
+  /** What the turn said before its final message, oldest first. */
+  earlier?: OverviewWords[];
+}
+
+/** One whole message the agent said, and the event it was read from. */
+export interface OverviewWords {
+  seq: number;
+  text: string;
+}
+
+/**
+ * What one turn said, when it is not an answer's card: its final message,
+ * and what it said before that.
+ */
+export interface OverviewSaid extends OverviewReply {
+  /** The turn end that closed it (what `ack-answer` names); 0 while it runs. */
+  end: number;
+  /** What the turn said before its final message, oldest first. */
+  earlier?: OverviewWords[];
+  /** The user has not had it on screen, nor said Got it. */
+  unread?: boolean;
+  /** Its turn is still running: `text` is its newest whole message so far. */
+  running?: boolean;
 }
 
 /** One page of a session's past answers, for the overview's pager. */

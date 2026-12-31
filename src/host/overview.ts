@@ -259,6 +259,13 @@ export const ANSWERS_ACCUMULATE_SINCE = "2026-12-19T00:00:00.000Z";
  */
 export const ANSWER_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Since when an answer the user has not read no longer expires (ISO): it
+ * stays until they have had it on screen or say Got it. Answers from before
+ * keep the age rule, so the backlog that rule cleared does not come back.
+ */
+export const UNREAD_KEPT_SINCE = "2026-12-31T20:00:00.000Z";
+
 /** What a prompt of the user's said: what they typed, before helm's additions. */
 export function promptSaid(native: Record<string, unknown>): string {
   return typeof native.typed === "string" && native.typed.trim()
@@ -526,14 +533,18 @@ export class OverviewFold {
    * whose final message answered one or more of their messages. None for a
    * turn that marked its final message (a pitch, plan or report): the
    * mark's card already keeps it on the overview, and is decided or
-   * dismissed there. Nor one older than `ANSWER_MAX_AGE_MS` at `now`.
+   * dismissed there (`marked` false keeps those: a question session draws
+   * no marks). Nor one from before `UNREAD_KEPT_SINCE` that is older than
+   * `ANSWER_MAX_AGE_MS` at `now`.
    */
-  pendingAnswers(now = Date.now()): PendingAnswer[] {
+  pendingAnswers(now = Date.now(), marked = true): PendingAnswer[] {
     const answers: PendingAnswer[] = [];
     const oldest = now - ANSWER_MAX_AGE_MS;
     for (const each of this.asked) {
       if (each.end <= 0) continue;
-      if (Date.parse(each.at) < oldest) continue;
+      if (each.at < UNREAD_KEPT_SINCE && Date.parse(each.at) < oldest) {
+        continue;
+      }
       const last = answers.at(-1);
       if (last?.end === each.end) {
         last.asked.push(each.text);
@@ -546,12 +557,27 @@ export class OverviewFold {
         flagged: each.flagged,
       });
     }
-    return answers.filter((answer) =>
-      !this.marks.some((mark) =>
-        mark.native.origin.kind === "agent" &&
-        mark.native.source?.turnEnd === answer.end
-      )
+    return marked
+      ? answers.filter((answer) => !this.markedTurn(answer.end))
+      : answers;
+  }
+
+  /** Whether the agent marked the final message of the turn ending at `end`. */
+  markedTurn(end: number): boolean {
+    return this.marks.some((mark) =>
+      mark.native.origin.kind === "agent" &&
+      mark.native.source?.turnEnd === end
     );
+  }
+
+  /**
+   * The turn ends after `read` that answered no message the user typed,
+   * oldest first: turns that wakes, watchers and other sessions started, or
+   * a button's words. What they said is unread until the user has seen it.
+   */
+  unpromptedSince(read: number): number[] {
+    const answered = new Set(this.answered.map((each) => each.end));
+    return this.points.filter((end) => end > read && !answered.has(end));
   }
 
   /** Whether the family it heads is parked, waiting for more turns. */

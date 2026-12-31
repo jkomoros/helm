@@ -6829,7 +6829,7 @@ button.plain.fam-more {
 }
 
 /* "N earlier": the closed marks, one line each, behind one quiet line. */
-.ov-earlier {
+.said-before {
   display: block;
   margin: 0 0 8px;
 }
@@ -7243,6 +7243,55 @@ button.plain.fam-more {
 }
 
 /* The latest reply is clamped to about eight lines: the chat has it whole. */
+/* What a turn said before its final message: quieter, a glimpse of each. */
+.said-before {
+  margin-bottom: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.said-before-words + .said-before-words {
+  margin-top: 6px;
+}
+
+.ov-card.latest .said-before-words.clamped {
+  max-height: none;
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.ov-card.latest .said-before-words.clamped > .ov-text {
+  max-height: 3.2em;
+  overflow: hidden;
+}
+
+/* It says more than the final message: drawn as the answer it likely is. */
+.said-before-words.main {
+  color: var(--text);
+}
+
+.ov-card.latest .said-before-words.main.clamped > .ov-text {
+  max-height: 12em;
+}
+
+.ov-card.latest.unread {
+  border-left: 3px solid var(--accent);
+}
+
+/* Unread words are off screen: the way to them, over the page's foot. */
+.unread-pill {
+  display: none;
+  position: sticky;
+  bottom: 4px;
+  margin: 8px auto 0;
+  z-index: 2;
+}
+
+.unread-pill.show {
+  display: block;
+}
+
 .ov-card.latest .clamped {
   max-height: 12em;
   overflow: hidden;

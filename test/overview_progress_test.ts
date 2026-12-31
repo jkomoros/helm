@@ -323,6 +323,19 @@ const overview = (marks: number[], latest: number | null): SessionOverview =>
     latest: latest === null
       ? null
       : { seq: latest, text: "reply", at: "", turnsAgo: 0 },
+    // As the host sends it: the newest turn's words, unless a mark has them.
+    ...(latest !== null &&
+        !marks.some((seq) => latest >= seq - 1 && latest <= seq)
+      ? {
+        replies: [{
+          end: latest,
+          seq: latest,
+          text: "reply",
+          at: "",
+          turnsAgo: 0,
+        }],
+      }
+      : {}),
     members: [],
     needs: [],
     assumptions: [],

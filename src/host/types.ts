@@ -469,10 +469,16 @@ export interface WaitingOnUserEvent {
   /** An act the agent waits on the user's go for (`request_approval`). */
   approve?: ApprovalAsk;
   /**
-   * The agent took back its standing Approve card (`park_until` with no
+   * The agent took back its standing Approve cards (`park_until` with no
    * conditions): nothing waits on the user. `action` is empty.
    */
   withdrawn?: boolean;
+  /**
+   * Written by a helm whose Approve cards stack (`StandingApproval`): this
+   * event leaves the cards asked before it standing. One without it, from
+   * before, replaced the card standing then, and is read so still.
+   */
+  stacks?: boolean;
   /**
    * The id of a dream it waits on the user to accept or drop (a park on
    * `dream-accepted`): its card shows the item with Accept and Drop.
@@ -489,6 +495,17 @@ export interface WaitingOnUserEvent {
    * takes it over.
    */
   browser?: BrowserHandOver;
+}
+
+/**
+ * An Approve card an agent asked for with `request_approval` that still
+ * stands: not answered from its card, not taken back, not replaced by the
+ * same act asked again. A session may have several, one per act, each
+ * answered on its own. `seq` is its `helm.waiting-on-user` event's.
+ */
+export interface StandingApproval {
+  seq: number;
+  approve: ApprovalAsk;
 }
 
 /**
@@ -1353,6 +1370,12 @@ export interface SessionRecord extends StoredSession {
   asks: boolean;
   /** What else than a question it waits on; left out for a question. */
   awaits?: Awaits;
+  /**
+   * Its standing Approve cards (`request_approval`), oldest first, each
+   * with its own Approve; left out when none. `awaits` names the newest
+   * when nothing else waits on the user.
+   */
+  approvals?: StandingApproval[];
   /**
    * The sentence its last words asked, when that is why it `asks`: shown so
    * the human sees what it wants.
@@ -2509,6 +2532,12 @@ export interface PromptCommand extends CommandBase {
    * else.
    */
   answersApproval?: boolean;
+  /**
+   * With `answersApproval`: which card, by its seq
+   * (`StandingApproval.seq`), when the session has several. Left out, the
+   * newest.
+   */
+  approvalSeq?: number;
 }
 
 /** A passage of the session the user points at, with their comment. */

@@ -28,6 +28,7 @@ import {
   BURN_FOLD,
   type BurnFoldState,
   BUS_VETS_FOLD,
+  foldApprovals,
   type FoldLog,
   Folds,
   STORE_FOLDS,
@@ -65,6 +66,7 @@ import {
   type SessionRole,
   type SessionStatus,
   type SessionTemplate,
+  type StandingApproval,
   type StoredSession,
   type TemplateFields,
   type TemplateSuggestion,
@@ -469,6 +471,12 @@ export interface AttentionState {
    * answer, Done, or the agent's newer card or withdrawal takes one down.
    */
   answeredSeq?: number;
+  /**
+   * Its standing Approve cards, oldest first (`foldApprovals`), Done or
+   * not: one at or before `doneSeq` the user took down unanswered. Left out
+   * by an older caller, which `waiting` and `answeredSeq` then stand for.
+   */
+  approvals?: StandingApproval[];
   /**
    * The newest mark of a pitch or a plan, and the newest decision on any
    * mark: a pitch or plan its agent marked waits on the user until either
@@ -1363,6 +1371,26 @@ export class Store {
          AND json_extract(native, '$.answers') IS NOT NULL`,
       id,
     );
+    // Every card asked, answered or taken back, in order: what stands now.
+    let approvals: StandingApproval[] = [];
+    for (
+      const each of this.#all(
+        `SELECT seq, kind, native FROM ${EVENTS}
+         WHERE session_id = ? AND (kind = 'helm.waiting-on-user' OR
+           (kind = 'helm.prompt' AND
+             json_extract(native, '$.answers') IS NOT NULL))
+         ORDER BY seq`,
+        id,
+      )
+    ) {
+      approvals = foldApprovals(approvals, {
+        kind: each.kind as string,
+        seq: each.seq as number,
+        native: typeof each.native === "string"
+          ? JSON.parse(each.native)
+          : null,
+      }) ?? approvals;
+    }
     const marked = this.#get(
       `SELECT seq, json_extract(native, '$.label') AS label,
          json_extract(native, '$.op') AS op,
@@ -1438,6 +1466,7 @@ export class Store {
         }
         : null,
       answeredSeq: (answered?.answers as number | null | undefined) ?? 0,
+      approvals,
       marked: marked && marked.op === "mark"
         ? {
           seq: marked.seq as number,

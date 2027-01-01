@@ -39,6 +39,7 @@ import {
   type Decision,
   type DecisionAnswer,
   decisionCard,
+  type SteerBox,
 } from "./decision-view.ts";
 import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
 import { ago } from "./details.ts";
@@ -140,6 +141,13 @@ export interface DecisionsCtx {
   setView(sessionId: string, view: SessionView): void;
   approve(sessionId: string, mark: OverviewMark): void;
   pushBack(
+    sessionId: string,
+    mark: OverviewMark,
+    text: string,
+    files?: Attachment[],
+  ): Promise<boolean>;
+  /** Approves the mark with the user's words as its notes; true once sent. */
+  approveWith(
     sessionId: string,
     mark: OverviewMark,
     text: string,
@@ -1331,6 +1339,32 @@ function deadlineDecision(
 }
 
 /**
+ * The box on a pitch or plan's card, in the chat and on the overview alike:
+ * the user's words go as notes with an Approve, or as a push back, and the
+ * button they press is the decision helm records and tells the agent.
+ */
+export function markBox(
+  mark: OverviewMark,
+  attach: AttachTarget,
+  pushBack: SteerBox["run"],
+  approve: SteerBox["run"],
+): SteerBox {
+  return {
+    placeholder: "Notes to approve with, or what to change…",
+    send: "Push back",
+    title: `Send, and record that you pushed back on this ${mark.label}: ` +
+      `it is not approved`,
+    attach,
+    run: pushBack,
+    approve: {
+      send: "Approve with notes",
+      title: `Approve this ${mark.label}, with these words as your notes`,
+      run: approve,
+    },
+  };
+}
+
+/**
  * A pitch or plan the agent marked, waiting on the user's decision, in
  * the chat: what it says (whole behind "Read it all"), Approve, and words
  * that push back on it.
@@ -1361,15 +1395,17 @@ function markDecision(
       title: `Approve this ${mark.label}`,
       primary: true,
       key: "y",
+      // With words in the box, Approve sends them as its notes: it never
+      // drops what the user wrote.
+      draft: "approve",
       run: () => ctx.approve(session.id, mark),
     }],
-    box: {
-      placeholder: "Push back: tell it what to change…",
-      send: "Push back",
-      title: `Send, and record that you pushed back on this ${mark.label}`,
-      attach: ctx.replyFiles(`mark:${session.id}:${mark.seq}`),
-      run: (text, files) => ctx.pushBack(session.id, mark, text, files),
-    },
+    box: markBox(
+      mark,
+      ctx.replyFiles(`mark:${session.id}:${mark.seq}`),
+      (text, files) => ctx.pushBack(session.id, mark, text, files),
+      (text, files) => ctx.approveWith(session.id, mark, text, files),
+    ),
     quiet: [{
       label: "Open the overview",
       title: "See it with its reviews and what changed",

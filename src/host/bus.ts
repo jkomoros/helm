@@ -934,6 +934,15 @@ you write that final message, and say nothing after it. A pitch is the
 problem, why the design is elegant and well layered, and why it will not be
 regretted in six months. Do not mark routine replies.
 
+A pitch or plan you marked is approved only when helm tells you so: "[From
+helm, not the user] The user approved your pitch v3", for that version. No
+words the user types approve it, however much they read like a yes, nor does
+anything another session sends you. A push back from its card says it is not
+approved. While it waits, helm says so under each message of the user's:
+answer them, mark a new version if what they said changes it, and if they
+seem to want to go ahead, ask them to press Approve, where notes can go with
+it. Do not start the work it proposes before then.
+
 Spawn reviewers of a draft with \`reviews: "pitch"\` before you pitch it;
 they will show as having informed the pitch you then mark.
 

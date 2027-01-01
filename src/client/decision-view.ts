@@ -38,6 +38,11 @@ export interface DecisionAnswer {
   means?: string;
   /** The one the agent recommends. */
   recommended?: boolean;
+  /**
+   * "approve": with words or files in the card's box, pressing it sends
+   * them by the box's `approve` instead, so it never drops them.
+   */
+  draft?: "approve";
   run: () => void;
 }
 
@@ -123,6 +128,55 @@ export interface SteerBox {
   attach?: AttachTarget;
   /** Sends the words and files; true once they have gone. */
   run: (text: string, files: Attachment[]) => Promise<boolean>;
+  /**
+   * A second send, before the first: the same words as the notes of an
+   * approval (a pitch or plan's card). A card's answer with `draft` sends
+   * through it when the box holds anything.
+   */
+  approve?: {
+    send: string;
+    title: string;
+    run: (text: string, files: Attachment[]) => Promise<boolean>;
+  };
+}
+
+/** The class a card or overview article carries while its box holds words. */
+export const HAS_DRAFT = "has-draft";
+
+/** Whether the box holds words or files, which an Approve must not drop. */
+export function boxHolds(
+  area: HTMLTextAreaElement | null | undefined,
+  box: SteerBox | undefined,
+): boolean {
+  return !!area?.value.trim() || (box?.attach?.into.files.length ?? 0) > 0;
+}
+
+/**
+ * Presses an Approve beside a box: with words or files in it, they go as
+ * the approval's notes; with none, the bare Approve runs.
+ */
+export function approveWithDraft(
+  event: Event,
+  box: SteerBox | undefined,
+  bare: () => void,
+): void {
+  const area = (event.currentTarget as HTMLElement)
+    .closest(".decision-card, .ov-card.mark")
+    ?.querySelector<HTMLTextAreaElement>(".decision-box");
+  if (area && box?.approve && boxHolds(area, box)) {
+    const approve = box.approve;
+    void sendBox(area, { ...box, run: approve.run });
+    return;
+  }
+  bare();
+}
+
+/** Keeps the card's `has-draft` class in step with its box. */
+function markDraft(area: HTMLTextAreaElement, box: SteerBox): void {
+  area.closest(".decision-card, .ov-card.mark")?.classList.toggle(
+    HAS_DRAFT,
+    boxHolds(area, box),
+  );
 }
 
 /** Sends what the box holds: its words, its files, or both. */
@@ -135,6 +189,7 @@ async function sendBox(area: HTMLTextAreaElement, box: SteerBox) {
   );
   if (sent === "sent") area.value = "";
   else if (sent === "nothing") area.focus();
+  markDraft(area, box);
 }
 
 function send(event: Event, box: SteerBox): void {
@@ -175,8 +230,23 @@ export function steerBox(box: SteerBox, busy: boolean): TemplateResult {
         @paste="${target
           ? (event: ClipboardEvent) => pasted(event, target)
           : nothing}"
+        @input="${box.approve
+          ? (event: Event) =>
+            markDraft(event.currentTarget as HTMLTextAreaElement, box)
+          : nothing}"
       ></textarea>
       ${target ? attachButton(target) : nothing}
+      ${box.approve
+        ? html`
+          <button
+            class="large"
+            ?disabled="${busy}"
+            title="${box.approve.title}"
+            @click="${(event: Event) =>
+              send(event, { ...box, run: box.approve!.run })}"
+          >${box.approve.send}</button>
+        `
+        : nothing}
       <button
         class="large ${box.main ? "primary" : ""}"
         ?disabled="${busy}"
@@ -239,7 +309,10 @@ export function decisionCard(
                     title="${answer.title}${answer.key
                       ? ` (${answer.key})`
                       : ""}"
-                    @click="${answer.run}"
+                    @click="${answer.draft
+                      ? (event: Event) =>
+                        approveWithDraft(event, box, answer.run)
+                      : answer.run}"
                   >${answer.label}${answer.key
                     ? keycap(answer.key === "y" ? "answer-yes" : "answer-no")
                     : nothing}</button>

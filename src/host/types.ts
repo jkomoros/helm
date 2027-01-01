@@ -2630,6 +2630,21 @@ export interface PromptCommand extends CommandBase {
    * newest.
    */
   approvalSeq?: number;
+  /**
+   * Sent from a pitch or plan's card: the user's decision on that version,
+   * with these words as its note. helm records the decision before the
+   * words go, and frames them as it ("approved, with these notes", "pushed
+   * back: not approved"), so the agent never has to tell from the words
+   * alone which they are.
+   */
+  decides?: PromptDecides;
+}
+
+/** A decision on a marked version that a message carries. */
+export interface PromptDecides {
+  /** The seq of the `helm.mark` decided on. */
+  mark: number;
+  verdict: "approve" | "revise";
 }
 
 /** A passage of the session the user points at, with their comment. */

@@ -359,6 +359,7 @@ import {
   runCheck,
 } from "./lifecycle.ts";
 import { childEnv } from "./child-env.ts";
+import { markStale } from "./mark-stale.ts";
 import {
   approvalNote,
   APPROVED_REASON,
@@ -374,6 +375,8 @@ import {
   markEvent,
   markLabel,
   markOf,
+  pushBackNote,
+  stillAwaitsNote,
   unmarkOf,
 } from "./marks.ts";
 import {
@@ -10621,6 +10624,16 @@ export class AgentHost implements HostApi {
           standing.length === 1 ? "This one still stands" : "These still stand"
         }, each to be answered on its own: ${named(standing)}.)`;
     }
+    // A pitch or plan waiting on the user's decision is approved only from
+    // its card: any other word of theirs is said not to approve it, so the
+    // agent never has to tell from the words alone (docs/marks.md).
+    const awaited = origin.kind === "human"
+      ? this.#awaitedMark(sessionId)
+      : null;
+    if (awaited) {
+      typed ??= text;
+      text = `${text}\n\n${stillAwaitsNote(awaited.label, awaited.version)}`;
+    }
     const dismissed = cards.filter((each) => each.state === "dismissed");
     if (
       dismissed.length > 0 && attention &&
@@ -10675,7 +10688,15 @@ export class AgentHost implements HostApi {
     const comments = (command.comments ?? []).filter((each) =>
       each.quote.trim()
     );
-    if (files.length === 0 && rejects === undefined && comments.length === 0) {
+    // A decision from a pitch's card is written before its words go, and
+    // helm's frame says which it is: the words alone never have to.
+    const decided = command.decides
+      ? this.#decideWithWords(command, sessionId, command.text.trim())
+      : undefined;
+    if (
+      files.length === 0 && rejects === undefined && comments.length === 0 &&
+      decided === undefined
+    ) {
       return await this.#prompt(
         sessionId,
         command.text,
@@ -10742,6 +10763,7 @@ export class AgentHost implements HostApi {
       attached = saveAttachments(dataDir, files);
     }
     const text = [
+      ...(decided ? [decided] : []),
       ...(rejected ? [rejectFrame(rejected.id, rejected.text, !!typed)] : []),
       ...(passages.length > 0 ? [quotesFrame(passages)] : []),
       ...(passages.length > 0
@@ -11555,6 +11577,64 @@ export class AgentHost implements HostApi {
     return answered;
   }
 
+  /**
+   * A decision of the user's on a mark, checked and made ready, but not yet
+   * written: the decision, the mark's label and version, whether the agent
+   * was told of an approval of it already, the listed sessions an approval
+   * starts, and how to answer them once the decision is written.
+   */
+  #decision(
+    sessionId: string,
+    markSeq: number,
+    verdict: unknown,
+    note: string | undefined,
+    issuedBy: string,
+  ) {
+    const mark = this.#store.event(sessionId, markSeq);
+    const label = mark?.kind === MARK_KIND && isRecord(mark.native) &&
+        typeof mark.native.label === "string"
+      ? mark.native.label
+      : null;
+    const native = decisionOf(
+      mark,
+      label === null ? undefined : this.#currentMark(sessionId, label),
+      verdict,
+      note,
+      issuedBy,
+    );
+    const fold = this.#overviewOf(sessionId);
+    // The agent is told of an approval once per mark: approving the same
+    // version again records the decision and tells it nothing new. After
+    // a push back on it, an approval is news again.
+    const told =
+      fold.decisions.findLast((each) => each.native.mark === native.mark)
+        ?.native.verdict === "approve";
+    const version = fold.view(undefined, true).find((each) =>
+      each.seq === native.mark
+    )
+      ?.version;
+    const session = this.#store.session(sessionId)!;
+    // The sessions the mark listed, proposed outside the agent's
+    // repository: the user saw them on the card they decided on, so an
+    // approval starts them, and a push back declines them. Only those
+    // listed: one proposed since waits on its own card.
+    // They are answered after the decision is written, so none starts
+    // without a decision in the log to say why.
+    const listed = (mark!.native as MarkEvent).proposals ?? [];
+    const toStart = native.verdict === "approve" && this.#bus &&
+        !session.archived
+      ? this.#bus.stillHeld(sessionId, listed)
+      : [];
+    const answer = () =>
+      this.#answerProposals(
+        session,
+        mark!.native as MarkEvent,
+        native.verdict === "approve",
+        issuedBy,
+      );
+    return { native, label, version, told, toStart, answer, session };
+  }
+
   /** The user approves a marked message, or sends it back. */
   #decide(
     command: Extract<Command, { kind: "decide" }>,
@@ -11562,46 +11642,12 @@ export class AgentHost implements HostApi {
   ): Record<string, unknown> {
     this.#requireSession(sessionId);
     try {
-      const mark = this.#store.event(sessionId, command.mark);
-      const label = mark?.kind === MARK_KIND && isRecord(mark.native) &&
-          typeof mark.native.label === "string"
-        ? mark.native.label
-        : null;
-      const native = decisionOf(
-        mark,
-        label === null ? undefined : this.#currentMark(sessionId, label),
-        command.verdict,
-        command.note,
-        command.issuedBy,
-      );
-      const fold = this.#overviewOf(sessionId);
-      // The agent is told of an approval once per mark: approving the same
-      // version again records the decision and tells it nothing new. After
-      // a push back on it, an approval is news again.
-      const told = fold.decisions.findLast((each) =>
-        each.native.mark === native.mark
-      )?.native.verdict === "approve";
-      const version = fold.view(undefined, true).find((each) =>
-        each.seq === native.mark
-      )
-        ?.version;
-      const session = this.#store.session(sessionId)!;
-      // The sessions the mark listed, proposed outside the agent's
-      // repository: the user saw them on the card they decided on, so an
-      // approval starts them, and a push back declines them. Only those
-      // listed: one proposed since waits on its own card.
-      // They are answered after the decision is written, so none starts
-      // without a decision in the log to say why.
-      const listed = (mark!.native as MarkEvent).proposals ?? [];
-      const toStart = native.verdict === "approve" && this.#bus &&
-          !session.archived
-        ? this.#bus.stillHeld(sessionId, listed)
-        : [];
-      const answer = () =>
-        this.#answerProposals(
-          session,
-          mark!.native as MarkEvent,
-          native.verdict === "approve",
+      const { native, label, version, told, toStart, answer, session } = this
+        .#decision(
+          sessionId,
+          command.mark,
+          command.verdict,
+          command.note,
           command.issuedBy,
         );
       if (
@@ -11653,6 +11699,72 @@ export class AgentHost implements HostApi {
       }
       throw error;
     }
+  }
+
+  /**
+   * A message sent from a pitch or plan's card with the user's decision on
+   * it (`PromptCommand.decides`): the decision is checked and written first,
+   * so a stale version refuses the words (they stay in the box) and the
+   * agent never reads them before the verdict stands. Returns helm's frame
+   * for the words: approved with these notes, or pushed back and not
+   * approved.
+   */
+  #decideWithWords(
+    command: PromptCommand,
+    sessionId: string,
+    typed: string,
+  ): string {
+    const decides = command.decides!;
+    this.#requireSession(sessionId);
+    try {
+      const { native, label, version, toStart, answer, session } = this
+        .#decision(
+          sessionId,
+          decides.mark,
+          decides.verdict,
+          typed,
+          command.issuedBy,
+        );
+      if (label === null || version === undefined) {
+        throw new CommandError(
+          "no-mark",
+          "There is no such mark to decide on.",
+        );
+      }
+      if (session.role === "claims") {
+        throw new CommandError(
+          "helm-session",
+          "This is a session helm runs for its claims, and it takes no " +
+            "messages.",
+        );
+      }
+      this.#append(sessionId, decidedEvent(native));
+      answer();
+      return native.verdict === "approve"
+        ? `${approvalNote(label, version, undefined, toStart)} The notes ` +
+          `they gave with it follow.`
+        : pushBackNote(label, version);
+    } catch (error) {
+      if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The agent's pitch or plan that still waits on the user's decision: its
+   * label's current version, marked by the agent, neither approved nor
+   * pushed back, not taken off the overview and not gone stale. The newest,
+   * if both a pitch and a plan wait.
+   */
+  #awaitedMark(sessionId: string): { label: string; version: number } | null {
+    const waiting = this.#overviewOf(sessionId).view().find((mark) =>
+      (mark.label === "pitch" || mark.label === "plan") &&
+      mark.origin === "agent" && mark.decision === null &&
+      markStale(mark) === null
+    );
+    return waiting ? { label: waiting.label, version: waiting.version } : null;
   }
 
   /**

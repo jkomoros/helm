@@ -396,7 +396,7 @@ export function approvalNote(
   /** The proposed sessions the approval started. */
   started: { title: string; cwd: string }[] = [],
 ): string {
-  const said = note ? `\n\nThe note they gave with it:\n\n${note}` : "";
+  const said = note ? `\n\nThe notes they gave with it:\n\n${note}` : "";
   const sessions = started.length > 0
     ? ` Approving it started the ${
       started.length === 1 ? "session" : `${started.length} sessions`
@@ -406,6 +406,32 @@ export function approvalNote(
     : "";
   return `[From helm, not the user] The user approved your ${label} ` +
     `v${version}.${sessions}${said}`;
+}
+
+/**
+ * What the agent is told before the user's words when they push back on its
+ * mark from the card: that it is not approved, so no word of theirs reads
+ * as a go.
+ */
+export function pushBackNote(label: string, version: number): string {
+  return `[From helm, not the user] The user pushed back on your ${label} ` +
+    `v${version}, from its card: it is NOT approved. Their words follow. ` +
+    `Revise it and mark a new version, or answer them; do not start the ` +
+    `work it proposes.`;
+}
+
+/**
+ * What the agent is told after any other message of the user's while its
+ * pitch or plan waits on their decision: only helm's note of an approval
+ * approves it, whatever the words say.
+ */
+export function stillAwaitsNote(label: string, version: number): string {
+  return `(Your ${label} v${version} still waits on the user's decision on ` +
+    `its card: this message does not approve it, even if it reads like a ` +
+    `yes. Only helm's note "The user approved your ${label} v${version}" ` +
+    `does. Answer what they said; if it changes the ${label}, mark a new ` +
+    `version; if they seem to want to go ahead, tell them to press Approve ` +
+    `on its card, where their notes can go with it.)`;
 }
 
 export function decidedEvent(native: DecidedEvent): NewEvent {

@@ -26,6 +26,17 @@ export const SUGGEST_LOOKBACK = 40;
 export const MAX_SUGGESTIONS = 3;
 /** How much of each first prompt it is shown. */
 export const PROMPT_EXCERPT = 600;
+/** The most of the human's own messages it is shown from one session. */
+export const MESSAGES_PER_SESSION = 10;
+/** How much of each message after the first it is shown. */
+export const FOLLOW_UP_EXCERPT = 200;
+/** How much of one session's messages it is shown, the first included. */
+export const SESSION_BUDGET = 1500;
+/**
+ * How much of all sessions' messages it is shown: past this, older sessions
+ * are left out, so the prompt stays one a small model reads well.
+ */
+export const TOTAL_BUDGET = 30_000;
 /** A small model does: it reads a list and writes a few templates. */
 export const SUGGEST_MODEL = "sonnet";
 export const SUGGEST_TIMEOUT_MS = 5 * 60 * 1000;
@@ -44,8 +55,60 @@ export interface StartedSession {
   instructions: string | null;
   /** The saved template it was started from, by name, if any. */
   template: string | null;
-  /** The start of the first prompt. */
-  prompt: string;
+  /**
+   * What the human typed to it themselves, oldest first: the first prompt,
+   * then the follow-ups, each cut short (`excerptMessages`).
+   */
+  messages: string[];
+}
+
+function cut(text: string, most: number): string {
+  const trimmed = text.trim();
+  return trimmed.length <= most
+    ? trimmed
+    : `${trimmed.slice(0, Math.max(0, most - 1)).trimEnd()}…`;
+}
+
+/**
+ * The human's own messages to one session as the agent is shown them: at
+ * most MESSAGES_PER_SESSION, the first up to PROMPT_EXCERPT characters and
+ * each later one up to FOLLOW_UP_EXCERPT, all within SESSION_BUDGET. Empty
+ * ones are left out.
+ */
+export function excerptMessages(texts: readonly string[]): string[] {
+  const out: string[] = [];
+  let left = SESSION_BUDGET;
+  for (const text of texts) {
+    if (out.length >= MESSAGES_PER_SESSION || left <= 0) break;
+    if (!text.trim()) continue;
+    const most = Math.min(
+      out.length === 0 ? PROMPT_EXCERPT : FOLLOW_UP_EXCERPT,
+      left,
+    );
+    const excerpt = cut(text, most);
+    out.push(excerpt);
+    left -= excerpt.length;
+  }
+  return out;
+}
+
+/**
+ * The sessions, newest first, that fit TOTAL_BUDGET characters of
+ * messages: the oldest are left out past it, though the newest is always
+ * kept.
+ */
+export function withinBudget<T extends { messages: string[] }>(
+  sessions: readonly T[],
+): T[] {
+  const kept: T[] = [];
+  let used = 0;
+  for (const session of sessions) {
+    const size = session.messages.reduce((sum, each) => sum + each.length, 0);
+    if (kept.length > 0 && used + size > TOTAL_BUDGET) break;
+    kept.push(session);
+    used += size;
+  }
+  return kept;
 }
 
 /**
@@ -87,6 +150,16 @@ pattern shows. Write instructions to the agent that will run, in the second \
 person, short and concrete, drawn from what the person kept asking for; \
 leave them empty when the pattern is only about settings. Use only values \
 listed in the choices.
+
+Each session lists the messages the person typed to it themselves, oldest \
+first: the first prompt, then what they told the agent after it started, \
+each cut short. Those follow-ups are the best evidence of standing \
+instructions: what the person keeps having to tell agents once they are \
+running (run the tests, open a draft pull request, keep it short, ask \
+before pushing). When the same kind of follow-up recurs across sessions \
+that share a directory or kind of work, bake it into that template's \
+instructions so it need not be said again, and name it in the reason. A \
+follow-up said once, or only about that one task, is not a pattern.
 
 Answer with JSON alone, no prose, in this shape:
 {"suggestions": [{"name": "short name", "description": "what it is for, one \

@@ -2,10 +2,17 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import {
+  excerptMessages,
+  FOLLOW_UP_EXCERPT,
+  MESSAGES_PER_SESSION,
   parseSuggestions,
+  PROMPT_EXCERPT,
+  SESSION_BUDGET,
   SUGGEST_AFTER_SESSIONS,
   SUGGEST_INTERVAL_MS,
   suggestDue,
+  TOTAL_BUDGET,
+  withinBudget,
 } from "../src/host/template-suggest.ts";
 import type { TemplateChoices } from "../src/host/template-tools.ts";
 import type { HostNotification } from "../src/host/types.ts";
@@ -60,11 +67,46 @@ Deno.test("a look comes due after enough new sessions and long enough", () => {
   assertEquals(suggestDue(SUGGEST_AFTER_SESSIONS, old, now), true);
 });
 
+Deno.test("a session's messages are shown in order, cut short, within its budget", () => {
+  const long = (char: string) => char.repeat(1000);
+  const shown = excerptMessages([long("a"), "  ", long("b"), "short"]);
+  assertEquals(shown.length, 3);
+  assertEquals(shown[0].length, PROMPT_EXCERPT);
+  assert(shown[0].endsWith("…"));
+  assertEquals(shown[1].length, FOLLOW_UP_EXCERPT);
+  assert(shown[1].startsWith("b"));
+  assertEquals(shown[2], "short");
+
+  const many = excerptMessages(
+    Array.from({ length: 30 }, (_, n) => `${n} ${long("x")}`),
+  );
+  assert(many.length <= MESSAGES_PER_SESSION);
+  assert(
+    many.reduce((sum, each) => sum + each.length, 0) <= SESSION_BUDGET,
+  );
+  assertEquals(
+    many.map((each) => each.split(" ")[0]),
+    [
+      ...many.keys(),
+    ].map(String),
+  );
+});
+
+Deno.test("older sessions are left out past the total budget, the newest kept", () => {
+  const session = (size: number) => ({ messages: ["x".repeat(size)] });
+  const all = Array.from({ length: 40 }, () => session(SESSION_BUDGET));
+  const kept = withinBudget(all);
+  assert(kept.length < all.length);
+  assertEquals(kept.length, Math.floor(TOTAL_BUDGET / SESSION_BUDGET));
+  assertEquals(withinBudget([session(TOTAL_BUDGET * 2)]).length, 1);
+});
+
 async function rig(suggestTemplates: boolean) {
   const driver = new FakeDriver();
   let next = 0;
+  const store = new Store(":memory:");
   const host = new AgentHost({
-    store: new Store(":memory:"),
+    store,
     drivers: [driver],
     config: {
       profiles: ["~/.claude"],
@@ -95,7 +137,7 @@ async function rig(suggestTemplates: boolean) {
     assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
     return receipt.sessionId!;
   };
-  return { host, driver, notifications, start };
+  return { host, driver, store, notifications, start };
 }
 
 /** The session helm made for its look, from the calls the driver saw. */
@@ -282,5 +324,57 @@ Deno.test("a look is told which template each session was started from", async (
     lookCall(driver).input.text ?? "",
     '"template":"Reviewer"',
   );
+  await host.stop();
+});
+
+Deno.test("a look is shown the human's own follow-ups, not helm's or an agent's", async () => {
+  const { host, driver, store, start } = await rig(false);
+  const id = await start("fix the flaky login test");
+  driver.emit(id, claudeEvents.result("Fixed."));
+  await tick();
+  const say = async (text: string) => {
+    const receipt = await host.execute({
+      id: `say-${text}`,
+      kind: "prompt",
+      issuedBy: "local",
+      sessionId: id,
+      text,
+    });
+    assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+    driver.emit(id, claudeEvents.result("Done."));
+    await tick();
+  };
+  await say("run deno task test before you commit");
+  store.appendEvent(id, {
+    source: "helm",
+    kind: "helm.prompt",
+    role: "user",
+    text: "[helm bus] a note from another session",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: {
+      text: "[helm bus] a note from another session",
+      issuedBy: "session:other",
+      origin: { kind: "system", reason: "bus" },
+    },
+  });
+  await say("open it as a draft pull request");
+
+  const asked = await host.execute({
+    id: "look",
+    kind: "suggest-templates",
+    issuedBy: "local",
+  });
+  assertEquals(asked.status, "succeeded");
+  const text = lookCall(driver).input.text ?? "";
+  const listed = JSON.parse(text.slice(text.lastIndexOf("\n\n") + 2));
+  assertEquals(listed[0].messages, [
+    "fix the flaky login test",
+    "run deno task test before you commit",
+    "open it as a draft pull request",
+  ]);
+  assertEquals(listed[0].prompt, undefined);
+  assert(!text.includes("a note from another session"));
   await host.stop();
 });

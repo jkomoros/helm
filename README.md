@@ -1449,13 +1449,18 @@ templates), and at least six hours after it, helm makes one call to a small
 model (`src/host/template-suggest.ts`), the way claims calls an agent: no tools,
 no settings, on the default Claude profile, never on usage credits, and archived
 out of the sidebar. It is shown the last 40 such sessions' settings and the
-start of each first prompt, the saved templates, and what it suggested before,
-and answers with at most three templates, each checked as any other. They wait
-at the bottom of the new-session form: **Add template** saves one as it is,
-**Edit first** puts it in the form so that Save as template saves it as changed,
-and **Dismiss** puts it away, and the next look is told so. **Look for patterns
-now** asks for a look at once. `suggestTemplates: false` in the config stops the
-looks helm takes of itself; a trial start never takes one.
+first ten messages the human typed to each themselves (no bus message, none of
+helm's words, no button's reply without a note of theirs), each cut short: the
+first prompt to 600 characters, the rest to 200, 1,500 a session and 30,000 in
+all, past which older sessions are left out. The follow-ups show what the human
+keeps telling agents once they run, which it may bake into a template's
+instructions. It is also shown the saved templates, and what it suggested
+before, and answers with at most three templates, each checked as any other.
+They wait at the bottom of the new-session form: **Add template** saves one as
+it is, **Edit first** puts it in the form so that Save as template saves it as
+changed, and **Dismiss** puts it away, and the next look is told so. **Look for
+patterns now** asks for a look at once. `suggestTemplates: false` in the config
+stops the looks helm takes of itself; a trial start never takes one.
 
 ## Permissions debt
 

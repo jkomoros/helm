@@ -1218,16 +1218,6 @@ export class Store {
     ).map(sessionFromRow);
   }
 
-  /** The text of a session's first prompt, if it has one. */
-  firstPrompt(sessionId: string): string | null {
-    const row = this.#get(
-      `SELECT text FROM events WHERE session_id = ? AND kind = 'helm.prompt'
-       ORDER BY seq LIMIT 1`,
-      sessionId,
-    );
-    return (row?.text as string | null | undefined) ?? null;
-  }
-
   // Templates
 
   templates(): SessionTemplate[] {

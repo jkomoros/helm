@@ -298,6 +298,8 @@ export interface CardStanding {
   seq: number;
   act: string;
   state: "open" | "dismissed";
+  /** A decision among options (`ask_decision`), not a go on an act. */
+  decision?: true;
 }
 
 /**
@@ -316,6 +318,7 @@ export function standingApprovals(
     seq: each.seq,
     act: each.approve.act,
     state: each.seq > state.doneSeq ? "open" : "dismissed",
+    ...(each.approve.options ? { decision: true as const } : {}),
   }));
 }
 
@@ -325,11 +328,13 @@ export function standingApprovals(
  */
 export function cardsLine(state: AttentionState | undefined): string {
   const open = standingApprovals(state).filter((each) => each.state === "open");
+  // Approve cards by name, as agents know them; with a decision, cards.
+  const card = open.some((each) => each.decision) ? "card" : "Approve card";
   if (!open.length) return "You have no Approve cards standing.";
   const acts = open.map((each) => `“${each.act}”`).join(", ");
   return open.length === 1
-    ? `You have 1 Approve card standing: ${acts}.`
-    : `You have ${open.length} Approve cards standing, each answered on its ` +
+    ? `You have 1 ${card} standing: ${acts}.`
+    : `You have ${open.length} ${card}s standing, each answered on its ` +
       `own: ${acts}.`;
 }
 

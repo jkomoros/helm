@@ -458,8 +458,13 @@ the code falls short of it.
   and Approve gives the agent the user's words "Approved: <act>", which widen no
   permission. The card stands until answered from it, Done, or the agent
   replaces or takes it back: a message about something else leaves it, and the
-  agent is told so (docs/self-park.md). A turn that ends saying it "needs your
-  go" in prose alone gets the same card, guessed from its words (`awaitingGo` in
+  agent is told so (docs/self-park.md). `ask_decision` is the same card for a
+  choice among options: it carries its own brief (the decision, why, and what
+  each option means), so it reads cold, and words from its box are discussion
+  that leave it standing (docs/asks.md). A turn of a session the user started
+  that ends on a prose question reading as a decision is sent back once to put
+  it on such a card (`bus.askGate`). A turn that ends saying it "needs your go"
+  in prose alone gets the same card, guessed from its words (`awaitingGo` in
   `attention.ts`). One that hands the user a step to do by hand ("copy this
   brief to your agents", "run this on your machine"; `awaitingStep`) gets a
   "Seems to wait for you" card: **Done**, a box, **Not waiting on me**, and for

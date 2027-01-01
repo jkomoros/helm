@@ -49,9 +49,10 @@ export function asksLabel(
   const label = asksLabelOf(session);
   // Several Approve cards: say how many, so none hides behind another.
   // First, so a clipped row still shows it.
-  return cards > 1 && label !== null
-    ? `${cards} Approve cards · ${label}`
-    : label;
+  const word = session.approvals?.some((each) => each.approve.options)
+    ? "cards"
+    : "Approve cards";
+  return cards > 1 && label !== null ? `${cards} ${word} · ${label}` : label;
 }
 
 function asksLabelOf(
@@ -78,6 +79,8 @@ function asksLabelOf(
           ? `Waiting on you: ${clip(plainInline(session.awaits.approve.act))}`
           : session.awaits.approve.guessed
           ? "Waiting for your go"
+          : session.awaits.approve.options
+          ? `Decide: ${clip(plainInline(session.awaits.approve.act))}`
           : `Approve: ${clip(plainInline(session.awaits.approve.act))}`;
       }
       return `Waiting on you: ${plainInline(session.awaits.action)}`;

@@ -22,7 +22,7 @@ import {
 } from "./attach-view.ts";
 import type { Attachment } from "./attachments.ts";
 import { keycap, MAC } from "./keycaps.ts";
-import { markdown } from "./markdown.ts";
+import { inlineMarkdown, markdown } from "./markdown.ts";
 
 /** One answer on the card. */
 export interface DecisionAnswer {
@@ -31,6 +31,13 @@ export interface DecisionAnswer {
   primary?: boolean;
   /** `y` for the main answer, `x` for the other. */
   key?: "y" | "x";
+  /**
+   * What choosing it means, in a line beside its button: an option of a
+   * decision. Answers with one are drawn as a list, one to a row.
+   */
+  means?: string;
+  /** The one the agent recommends. */
+  recommended?: boolean;
   run: () => void;
 }
 
@@ -40,6 +47,11 @@ export interface Decision {
   /** Colours the card: what kind of thing waits. */
   tone: "asks" | "action" | "pitch" | "wait" | "archive";
   label: string;
+  /**
+   * helm's own facts of the ask, in one quiet line beside the label: when
+   * it was asked, how often. Never the agent's words.
+   */
+  meta?: string;
   /** What leads into the ask, drawn above it, never folded. */
   lead?: string;
   /** What it asks, drawn. */
@@ -48,6 +60,8 @@ export interface Decision {
   long?: boolean;
   /** What came before, in markdown: its last paragraph shows. */
   context?: string;
+  /** The context is background, all of it behind "more". */
+  contextBehind?: boolean;
   answers: DecisionAnswer[];
   /** Adds "Something else…", which focuses the box. */
   other?: boolean;
@@ -76,10 +90,15 @@ function contextPart(
   const open = ui.open.has(key);
   const paragraphs = context.split(/\n\s*\n/);
   const last = paragraphs[paragraphs.length - 1];
-  const folds = paragraphs.length > 1 || context.length > SHORT_CONTEXT;
+  const folds = decision.contextBehind || paragraphs.length > 1 ||
+    context.length > SHORT_CONTEXT;
   return html`
     <div class="decision-context ${folds && !open ? "folded" : ""}">
-      ${markdown(open || !folds ? context : last)}
+      ${open || !folds
+        ? markdown(context)
+        : decision.contextBehind
+        ? nothing
+        : markdown(last)}
       ${folds
         ? html`
           <button class="plain small flush decision-more" aria-expanded="${open}"
@@ -186,7 +205,9 @@ export function decisionCard(
           ? (event: DragEvent) => dropped(event, box.attach!)
           : nothing}"
       >
-        <header class="decision-label">${decision.label}</header>
+        <header class="decision-label">${decision.label}${decision.meta
+          ? html`<span class="decision-meta">${decision.meta}</span>`
+          : nothing}</header>
         ${decision.lead?.trim()
           ? html`<div class="decision-lead">${markdown(decision.lead)}</div>`
           : nothing}
@@ -204,7 +225,11 @@ export function decisionCard(
         ${contextPart(decision, ui)}
         ${decision.answers.length > 0 || decision.other
           ? html`
-            <div class="decision-answers">
+            <div class="decision-answers ${decision.answers.some((each) =>
+                each.means
+              )
+              ? "options"
+              : ""}">
               ${decision.answers.map((answer) =>
                 html`
                   <button
@@ -218,6 +243,16 @@ export function decisionCard(
                   >${answer.label}${answer.key
                     ? keycap(answer.key === "y" ? "answer-yes" : "answer-no")
                     : nothing}</button>
+                  ${answer.means
+                    ? html`<span class="decision-means">${
+                      answer.recommended
+                        ? html`
+                          <b class="decision-recommended"
+                          >Recommended</b>
+                        `
+                        : nothing
+                    }${inlineMarkdown(answer.means)}</span>`
+                    : nothing}
                 `
               )}
               ${decision.other

@@ -43,6 +43,9 @@ const OTHER = /^(?:something|anything)\s+else\b|^(?:neither|other|another)\b/i;
 /** A clause before the question proper: "If not, …", "So, …". */
 const LEADING_CLAUSE =
   /^(?:(?:if|once|given|since|assuming|otherwise|alternatively|then|so|and|but|ok|okay|also|either\s+way)\b[^,?]*,\s*)+/i;
+/** "Still open:", "As before:" before a question asked again. */
+const RESTATING =
+  /^(?:still|also|again|as before|open|reminder|unchanged)\b[^:?]{0,60}:\s*/i;
 /** The words that open an open question. */
 const OPEN_WORD = /^(?:how|what|which|where|when|why|who|whom|whose)\b/i;
 /** The words that open a question answered yes or no. */
@@ -63,7 +66,8 @@ export function readQuestion(question: string, message = ""): QuestionRead {
   const choices = listChoices(question, message) ?? colonChoices(question) ??
     orChoices(question);
   if (choices) return { kind: "choices", ...choices };
-  const body = plain(question).replace(LEADING_CLAUSE, "");
+  const body = plain(question).replace(RESTATING, "")
+    .replace(LEADING_CLAUSE, "");
   if (OPEN_WORD.test(body)) return { kind: "open" };
   // "A or B" it could not read is no yes-or-no question; "or not" is.
   if (/\bor\b(?!\s+(?:not|no)\b)/i.test(body)) return { kind: "open" };
@@ -251,9 +255,6 @@ export function questionParts(
  */
 export function askKey(question: string): string {
   return plain(question)
-    .replace(
-      /^(?:still|also|again|as before|open|reminder|unchanged)\b[^:?]{0,60}:\s*/i,
-      "",
-    )
+    .replace(RESTATING, "")
     .toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
 }

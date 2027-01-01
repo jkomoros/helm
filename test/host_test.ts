@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { orchestratorInstructions } from "../src/host/orchestrator.ts";
 import { actDigest, canonicalJson } from "../src/host/digest.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -39,6 +40,8 @@ async function rig(
       helmDir,
       dataDir,
       resumeInterrupted,
+      // The ask gate starts a turn of helm's own: test/ask_decision_test.ts.
+      bus: { ...DEFAULT_BUS_CONFIG, askGate: false },
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),

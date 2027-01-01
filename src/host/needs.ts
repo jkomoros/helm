@@ -396,10 +396,20 @@ export function needsFor(
           sessionTitle: session.title,
           kind: "approval",
           title: card.approve.act,
-          ...(card.approve.detail ? { detail: card.approve.detail } : {}),
+          // A decision's why, so the row reads without the session open.
+          ...(card.approve.why ?? card.approve.detail
+            ? { detail: card.approve.why ?? card.approve.detail }
+            : {}),
           createdAt: session.updatedAt,
           actions: [
-            { id: "approve", label: "Approve", primary: true },
+            // A decision among options: one action each, `decide:<n>`.
+            ...(card.approve.options
+              ? card.approve.options.map((option, index) => ({
+                id: `decide:${index}`,
+                label: option.label,
+                ...(option.recommended ? { primary: true } : {}),
+              }))
+              : [{ id: "approve", label: "Approve", primary: true }]),
             { id: "reply", label: "Reply" },
             {
               id: "done",

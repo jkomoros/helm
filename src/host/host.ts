@@ -10596,6 +10596,14 @@ export class AgentHost implements HostApi {
           `in Needs you: ${named(standing)}. This message answers none of ` +
           `them. If they are no longer needed, take them back with ` +
           `park_until and conditions [].)`;
+      // A decision is discussed from its own box: its card stays, whole.
+      if (standing.some((each) => each.decision)) {
+        text += `\n\n(A decision card stands until the user chooses. ` +
+          `Answer what they said; if the decision changed, call ` +
+          `ask_decision again with the same id and the whole new brief, ` +
+          `and if it is moot take it back with its withdraw. Do not ask ` +
+          `it again in prose.)`;
+      }
     } else if (answered && standing.length > 0) {
       typed ??= text;
       text = `${text}\n\n(This answers your Approve card for ` +

@@ -196,3 +196,44 @@ Deno.test("the page adds the message streaming in to what the running turn has s
   assertEquals(layout.replies[0].text, "Second pa");
   assertEquals(layout.replies[0].earlier, [{ seq: 12, text: "First part." }]);
 });
+
+Deno.test("an answer kept on screen once seen is drawn once, not again as the newest reply", async () => {
+  const r = await rig();
+  const id = await r.start("how do I try it out?");
+  const kind = await r.execute({
+    kind: "set-session-kind",
+    sessionId: id,
+    sessionKind: "question",
+  });
+  assertEquals(kind.status, "succeeded", JSON.stringify(kind));
+  r.finish(id, "There are two ways.\n\nWant me to set up the first one?");
+  await settle();
+  const answer = r.host.sessionOverview(id)!.answers![0];
+  assertEquals(answer.asks, true);
+  // Seen on screen for a few seconds, the page acknowledges it and keeps
+  // its card, marked seen, until the user leaves.
+  const acked = await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answer.end,
+  });
+  assertEquals(acked.status, "succeeded", JSON.stringify(acked));
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.answers, undefined);
+  // The host still shows the newest turn's words, now as a reply.
+  assertEquals(overview.replies?.map((each) => each.end), [answer.end]);
+  // With the seen card put back, as the page does, the turn is drawn once.
+  const layout = overviewLayout(
+    { ...overview, answers: [answer] },
+    null,
+    null,
+    "idle",
+  );
+  assertEquals(layout.replies, []);
+  assert(layout.sections.includes("answer"));
+  assert(!layout.sections.includes("reply"));
+  // Once the user leaves and the seen card goes, the reply shows it.
+  const gone = overviewLayout(overview, null, null, "idle");
+  assertEquals(gone.replies.map((each) => each.end), [answer.end]);
+  await r.host.stop();
+});

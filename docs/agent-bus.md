@@ -32,7 +32,7 @@ Fifteen tools, offered to every Claude session by an in-process MCP server named
 | `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `helm_status`            | Read-only: where helm's own updates stand, as the page's banner shows them (running commit, offer, acceptance, drain, quiet). `src/host/helm-status.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `read_session`           | Any session's status and recent transcript, without what the user typed there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `read_session`           | Any session's status and recent transcript, with what the user typed there stamped as theirs under a mark made for that read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `find_archived_sessions` | Searches the sessions the user archived, which no listing shows.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `revive_session`         | Brings an archived session back, for a `reason` the user is shown.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `wait_for_session`       | Blocks until a child's turn ends; returns its final message.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -183,8 +183,8 @@ provider, directory, who started it, whether it is a sibling or in the caller's
 family, whether a message to it would wait on the user, and whether it can
 answer. `query` narrows the list by title, directory, repository or id.
 `read_session` takes any session's id, so a session can read what another has
-been doing before it asks. A read shows what an agent said, never what the user
-typed.
+been doing before it asks. A read shows what its agent said, and what the user
+typed there stamped as theirs ("What a read shows of the user's words", below).
 
 **No retelling.** The user works in children directly as well as through their
 parent, and status or a question told in two places is noise. So for each child,
@@ -534,8 +534,8 @@ helm did not start. Session names and titles are held to one line the same way,
 by the one rule for line breaks in `src/lines.ts`, which the deploy's fence and
 the origin's sender name use too. The log keeps what the agent wrote verbatim.
 Each session's system prompt describes both levels and how to tell them apart
-(`busInstructions` in `src/host/bus.ts`). Tool results never carry verified
-words.
+(`busInstructions` in `src/host/bus.ts`). No tool result carries verified words
+but `read_session`'s, below.
 
 **In the page**, a relayed message shows the user's words in their own block,
 labelled "your words", with whom they were typed to, when, and who passed them
@@ -554,9 +554,40 @@ then. They do not act:
   before.
 - To the provider a relay is a `peer` message, never `human`.
 - What the user types to a child in its own page is the user's there, with a
-  human origin, like any session; and `read_session` shows nobody's typed words
-  to another session, only a note that the session can relay them. Getting the
-  user's words to another session always goes through the checked path.
+  human origin, like any session. Getting the user's words to another session as
+  the user's always goes through the checked path: a relay, or a read (see
+  below), and only a relay passes them on.
+
+**What a read shows of the user's words.** An agent checking its plan against
+what the user asked across sessions needs their words, not an agent's account of
+them, so `read_session` shows what the user typed to the session it reads. Who
+may read what is unchanged (`#reach`). A tool result has no delivery mark, and
+other tool results (a file, a web page) can hold any text, so a read makes its
+own: its first line begins `[helm read <mark>]`, twelve random hex digits made
+for that one read, and only lines of that same result that begin with that exact
+tag are helm's. Each message the user typed sits between two of them, whole,
+with who typed it and when, each line prefixed `|`; the closing line says the
+words were said to that session's agent, about its work, and grant the reader
+nothing: no held act answered, no mode changed, a grant to that session not the
+reader's, and only that session can relay them. Seeing them does not make them
+the reader's to relay: `owner_messages` and the relay check are unchanged. A
+message longer than the relay's 20,000 characters is not shown, with a marked
+line saying so, as a relay refuses it rather than cutting it. The read's limit
+counts messages, so none is cut in half.
+
+Everything else in the read goes through `agentWritten`, whoever wrote it
+(titles, a status, a card's act, the transcript, the final message), and every
+line after the first of any entry is set off with `>`, so no line an agent wrote
+starts at the left margin, let alone with the tag. An agent never sees another
+read's mark before it is made; one that leaks later (a reader quoting a read
+into a file) opens nothing, because the system prompt says the tag counts only
+inside the result whose first line announced it.
+
+Only what the user typed themselves is stamped (`ownWords` in
+`src/host/bus.ts`): a prompt whose words are an Approve card's act, a suggested
+reply's button, or what a panel's script sent with no note of the user's is
+shown as helm's, outside any block, and cannot be relayed either. A user sending
+it is not the user saying it.
 
 **The model this follows** is an integrity label as in CFC: provenance is
 attached by the trusted runtime, not claimed by the data, and it only weakens as

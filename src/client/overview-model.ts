@@ -852,7 +852,10 @@ export type OverviewSection =
  * `replies`, docs/overview.md "What the agent said"): nothing here drops
  * one. The page adds only what it holds before the host can: the message
  * streaming in. And it draws on the card being written (`writing`) the
- * words that card will hold, not twice.
+ * words that card will hold, not twice. An answer the page keeps on screen
+ * after it was seen (and so acknowledged) is a card the host no longer
+ * sends, and in its place the host sends that turn as the newest reply: the
+ * answer's card draws it, not a reply card as well.
  */
 export function overviewLayout(
   overview: SessionOverview,
@@ -879,10 +882,10 @@ export function overviewLayout(
   previous: boolean;
 } {
   const answers = overview.answers ?? [];
-  let replies: ShownReply[] = (overview.replies ?? []).map((each) => ({
-    ...each,
-    streaming: false,
-  }));
+  const answering = new Set(answers.map((each) => each.end));
+  let replies: ShownReply[] = (overview.replies ?? [])
+    .filter((each) => !answering.has(each.end))
+    .map((each) => ({ ...each, streaming: false }));
   const known = Math.max(
     0,
     ...replies.map((each) => each.seq),

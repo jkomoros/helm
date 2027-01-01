@@ -182,6 +182,17 @@ try {
     after.length === 3 && after.every((each: any) => each[1]),
     `their cards stay, marked seen (${JSON.stringify(after)})`,
   );
+  // Acknowledged, the newest turn comes back from the host as a reply: the
+  // seen card already draws it, so no reply card repeats it.
+  await sleep(500);
+  const repeated = await evaluate(
+    `[...document.querySelectorAll(".ov-card.latest:not(.answer-card) .ov-text")]
+      .filter((e) => e.textContent.trim() === "Answer 5.").length`,
+  );
+  expect(
+    repeated === 0,
+    `the newest seen answer is drawn once (${repeated} reply cards repeat it)`,
+  );
   await capture("seen");
   // The earlier two, once opened, go the same way.
   await evaluate(`document.querySelector(".answers-earlier")?.click()`);

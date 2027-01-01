@@ -125,7 +125,8 @@ export async function rig(options: Options = {}) {
       idleReleaseMinutes: 0,
       resumeInterrupted: options.resume ?? false,
       ...(options.trial ? { trial: true } : {}),
-      bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
+      // The ask gate starts a turn of helm's own: on only where a test asks.
+      bus: { ...DEFAULT_BUS_CONFIG, askGate: false, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       ...(options.coordinator ? { coordinator: options.coordinator } : {}),

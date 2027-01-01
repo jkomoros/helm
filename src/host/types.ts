@@ -523,6 +523,22 @@ export interface BrowserHandOver {
   why: string;
 }
 
+/**
+ * What helm itself knows of a question a session's last words asked: the
+ * message it closed, and, when the agent has asked the same thing before
+ * (restated at the end of later reports), how often and since when.
+ */
+export interface AskedContext {
+  /** The message that asked it, its end kept if it is long. */
+  text: string;
+  seq: number;
+  at: string;
+  /** How many of its recent messages ended on this same question. */
+  times: number;
+  /** The first of them, when `times` is more than 1. */
+  first?: { seq: number; at: string; text: string };
+}
+
 /** One option of a decision (`ApprovalAsk.options`). */
 export interface DecisionOption {
   /** A few words: what the button says. */
@@ -1418,6 +1434,11 @@ export interface SessionRecord extends StoredSession {
    * the human sees what it wants.
    */
   question?: string;
+  /**
+   * With `question`: what helm knows of the ask, so its card reads away
+   * from the session's own page. See `AskedContext`.
+   */
+  asked?: AskedContext;
   /**
    * A change of its shipped or its CI broke, and the human has not opened
    * it or said it is done since. See `lifecycle-watch.ts`.

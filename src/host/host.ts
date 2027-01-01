@@ -391,7 +391,7 @@ import {
   goalToldEvent,
 } from "./goal.ts";
 import type { BoardLookup } from "./board.ts";
-import type { PullSummary, RelayedWords } from "./types.ts";
+import type { AskedContext, PullSummary, RelayedWords } from "./types.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -427,12 +427,14 @@ import {
   mergesPull,
 } from "./land-allow.ts";
 import {
+  askingSentence,
   asksUser,
   type Attention,
   attentionOf,
   byWords,
   standingApprovals,
 } from "./attention.ts";
+import { askKey, readQuestion } from "../shared/answers.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
   KIND_GUIDANCE,
@@ -1670,6 +1672,7 @@ export class AgentHost implements HostApi {
   #tokenNames = new Map<string, string>();
   /** Null when the bus is turned off. */
   #bus: Bus | null;
+  #busConfig: BusConfig;
   /** Null when the coordinator or the bus is turned off. */
   #coordinator: Coordinator | null = null;
   #claims: ClaimsEngine;
@@ -1802,6 +1805,7 @@ export class AgentHost implements HostApi {
       ? new CheckoutGuard(options.config.helmDir)
       : null;
     const bus = options.config.bus ?? DEFAULT_BUS_CONFIG;
+    this.#busConfig = bus;
     this.#bus = bus.enabled
       ? new Bus(
         {
@@ -2443,6 +2447,74 @@ export class AgentHost implements HostApi {
   /** The watch of sessions' own waits, for tests. Pages go through `HostApi`. */
   get waitWatch(): WaitWatch {
     return this.#waits;
+  }
+
+  /** The question each session was last asked to put on a card. */
+  #askGated = new Map<string, string>();
+  #askedCache = new Map<string, { seq: number; asked: AskedContext }>();
+
+  /**
+   * A question by last words, with what helm knows of it: the message it
+   * closed, and whether its agent has asked the same before.
+   */
+  #asked(session: StoredSession, attention: Attention): Attention & {
+    asked?: AskedContext;
+  } {
+    if (attention.question === undefined) return attention;
+    const seq = this.#store.attention(session.id)?.lastWords?.seq;
+    if (seq === undefined) return attention;
+    const cached = this.#askedCache.get(session.id);
+    if (cached?.seq === seq) return { ...attention, asked: cached.asked };
+    const key = askKey(attention.question);
+    const clip = (text: string) =>
+      text.length > ASKED_TEXT ? `…${text.slice(-ASKED_TEXT)}` : text;
+    const words = this.#store.ownWords(session.id, ASKED_WINDOW);
+    const same = words.filter((each) => {
+      const asked = askingSentence(each.text);
+      return asked !== null && askKey(asked) === key;
+    });
+    const newest = words.find((each) => each.seq === seq) ?? same[0];
+    if (!newest) return attention;
+    const first = same.at(-1);
+    const asked: AskedContext = {
+      text: clip(newest.text),
+      seq: newest.seq,
+      at: newest.at,
+      times: Math.max(1, same.length),
+      ...(first && first.seq !== newest.seq
+        ? { first: { seq: first.seq, at: first.at, text: clip(first.text) } }
+        : {}),
+    };
+    this.#askedCache.set(session.id, { seq, asked });
+    return { ...attention, asked };
+  }
+
+  /**
+   * The ask gate (`bus.askGate`): a session the user started ended its
+   * turn on a prose question that reads as a decision, with no card
+   * standing. The user would read that sentence cold, so helm asks the
+   * agent, once per question, to put it on a card with its brief.
+   */
+  #askGate(sessionId: string): void {
+    if (!this.#bus || !this.#busConfig.askGate) return;
+    const session = this.#store.session(sessionId);
+    if (
+      !session || session.archived || session.parentId !== null ||
+      session.role !== null
+    ) return;
+    const attention = this.#attentionOf(session, "idle");
+    const question = attention.question;
+    if (
+      question === undefined || attention.awaits || attention.approvals?.length
+    ) return;
+    const words = this.#store.attention(sessionId)?.lastWords?.text ?? "";
+    if (readQuestion(question, words).kind === "open") return;
+    const key = askKey(question);
+    if (this.#askGated.get(sessionId) === key) return;
+    this.#askGated.set(sessionId, key);
+    this.#wake(sessionId, askGateText(question)).catch((error) =>
+      console.error("helm: the ask gate could not reach", sessionId, error)
+    );
   }
 
   /**
@@ -4368,7 +4440,7 @@ export class AgentHost implements HostApi {
       ),
       context: unfolded ? null : this.#contextOf(session).summary(),
       group: shownDir(session.groupRoot ?? session.repoRoot),
-      ...this.#attentionOf(session),
+      ...this.#asked(session, this.#attentionOf(session)),
       ...this.#landAllowedOf(session.id),
       ...this.#awaitingOf(session),
       ...this.#waitOf(session),
@@ -13249,6 +13321,7 @@ export class AgentHost implements HostApi {
           )?.text ?? "",
       );
       this.#watchTurnEnded(session);
+      this.#askGate(session.id);
     }
   }
 
@@ -14719,6 +14792,25 @@ function promptAsk(command: PromptCommand): PromptAsk {
  * longer asks: its standing Approve cards alone, each still waiting on the
  * user, the newest as `awaits`; or nothing that asks.
  */
+/** How many of a session's own messages a question is traced back through. */
+const ASKED_WINDOW = 60;
+/** How much of a message an ask's card is sent. */
+const ASKED_TEXT = 6000;
+
+/** What helm tells an agent whose turn ended on a decision asked in prose. */
+export function askGateText(question: string): string {
+  return `[From helm, not the user] Your turn ended on a question: ` +
+    `“${question}” The user will read that sentence cold, as a card under ` +
+    `Needs you, among many sessions and without this conversation. If it ` +
+    `is theirs to decide, put it on a card now, with its own brief: ` +
+    `ask_decision (the decision in one line, why, each option with what ` +
+    `it means, the one you recommend), or request_approval for a go on ` +
+    `one act. Then end your turn in a sentence, without asking again. If ` +
+    `it is only a quick question in a conversation they are in, ask it ` +
+    `again as your last paragraph, worded to stand alone. helm says this ` +
+    `once per question.`;
+}
+
 function cardsAlone(base: Attention, lifecycle: boolean): Attention {
   const newest = base.approvals?.at(-1);
   return {

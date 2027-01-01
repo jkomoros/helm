@@ -117,6 +117,7 @@ import {
   type BusTurn,
   type BusVet,
   type BusVetted,
+  type DecisionOption,
   type EventRecord,
   type HeldReason,
   HELM_ISSUER,
@@ -132,6 +133,8 @@ import {
   type SessionStatus,
   type StoredSession,
   tokenOfIssuer,
+  WAITING_ON_USER_KIND,
+  type WaitingOnUserEvent,
   workspaceOf,
 } from "./types.ts";
 import { clockWithDay } from "../shared/park-time.ts";
@@ -164,6 +167,13 @@ export interface BusConfig extends BurnThresholds {
    * helm refuses the next message between them. 0: no such rule.
    */
   chatterRounds: number;
+  /**
+   * Whether a turn of a session the user started that ends on a prose
+   * question reading as a decision (a choice, or yes or no), with no card
+   * standing, is met once with helm's note to put it on a card
+   * (`ask_decision`, `request_approval`): see docs/asks.md.
+   */
+  askGate: boolean;
 }
 
 export const DEFAULT_BUS_CONFIG: BusConfig = {
@@ -175,6 +185,7 @@ export const DEFAULT_BUS_CONFIG: BusConfig = {
   spawnsPerHour: 20,
   unattendedTurns: 300,
   chatterRounds: 3,
+  askGate: true,
   // The burn watch's thresholds, set so that a busy afternoon of several
   // orchestrators, ten or twelve sessions working at once, trips none.
   burnTurnsPerHour: 120,
@@ -548,6 +559,64 @@ const MAX_SEND_MESSAGE = 12_000;
 /** An approval's act, and the detail beside it. */
 const MAX_APPROVAL_ACT = 200;
 const MAX_APPROVAL_DETAIL = 600;
+const MAX_DECISION_ID = 60;
+const MAX_DECISION_MORE = 6000;
+const MAX_OPTION_LABEL = 60;
+const MAX_OPTION_MEANS = 240;
+/** A why shorter than this cannot say what the problem is. */
+const MIN_DECISION_WHY = 40;
+
+/** A decision's options as given to `ask_decision`, or why they will not do. */
+export function decisionOptions(raw: unknown): DecisionOption[] | string {
+  if (!Array.isArray(raw) || raw.length < 2 || raw.length > 4) {
+    return "options must be 2 to 4 options, each with a label and what " +
+      "choosing it means. For a go on one act, use request_approval.";
+  }
+  const options: DecisionOption[] = [];
+  for (const each of raw) {
+    const label = isRecord(each) && typeof each.label === "string"
+      ? oneLine(each.label).slice(0, MAX_OPTION_LABEL)
+      : "";
+    const means = isRecord(each) && typeof each.means === "string"
+      ? oneLine(each.means).slice(0, MAX_OPTION_MEANS)
+      : "";
+    if (!label || !means) {
+      return "each option needs a label (a few words) and means (one line " +
+        "on what choosing it does and costs): the user has no other context.";
+    }
+    options.push({
+      label,
+      means,
+      ...(isRecord(each) && each.recommended === true
+        ? { recommended: true }
+        : {}),
+    });
+  }
+  const labels = new Set(options.map((each) => each.label.toLowerCase()));
+  if (labels.size < options.length) return "two options have the same label.";
+  if (options.filter((each) => each.recommended).length > 1) {
+    return "recommend at most one option.";
+  }
+  return options;
+}
+
+const LEANS_ON = new RegExp(
+  String.raw`\b(?:option|item|step|part|phase|approach)\s+(?:\d+|[A-D])\b|` +
+    String.raw`\bas (?:described|above|before|proposed|discussed|listed)\b|` +
+    String.raw`\b(?:my|the) (?:earlier|previous|last) (?:report|message)\b|` +
+    String.raw`\b(?:those|these|the) (?:two|three|four) ` +
+    String.raw`(?:conditions|options|items|points)\b`,
+  "i",
+);
+
+/**
+ * Words of a decision's brief that lean on something said elsewhere
+ * ("option 2", "as described"), or null. A hint for the agent, never a
+ * refusal: the card's required fields do the work.
+ */
+export function leansOn(brief: string): string | null {
+  return LEANS_ON.exec(brief)?.[0] ?? null;
+}
 /** Schemes a link to send a message in must not have. */
 const UNSAFE_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:"]);
 
@@ -1038,13 +1107,28 @@ your report. Ask your parent only what you cannot decide yourself.
 
 When a turn of yours ends waiting on the user's answer or decision, the
 user must see that it waits on them, not that it merely has a message.
-Ask it as a question: with AskUserQuestion, or for something richer a
-panel or a marked pitch or plan. show_panel waits within your turn, for an
-answer expected now; where it may take days, open_panel, then park_until
-on its "panel-sent", and end your turn. Never bury it in a report. If you write
-it in prose, make the question the very last paragraph of the message,
-ending in a question mark, and nothing after it: helm reads only that
-paragraph to list you under Needs you.
+The user runs many sessions and reads what you ask cold, often hours
+later, as a card under Needs you that shows none of this conversation.
+So whatever you ask must carry its own context:
+
+- A decision (a choice among options, or how something should go) goes
+  on a card: ask_decision, with the decision in one line, why, and each
+  option with what it means. A go on one act is request_approval. Both
+  cards stand through your later turns until the user answers them, so
+  never ask one again in a later report ("Still open: ..."): amend the
+  card if the decision changed, take it back if it is moot.
+- Something richer is a panel or a marked pitch or plan. show_panel
+  waits within your turn, for an answer expected now; where it may take
+  days, open_panel, then park_until on its "panel-sent", and end your
+  turn. AskUserQuestion, where you have it, also holds your turn.
+- Only a quick question in a conversation the user is in goes in prose.
+  Make it the very last paragraph of the message, ending in a question
+  mark, with nothing after it: helm shows that paragraph as the ask. It
+  must stand alone: name the thing itself, never "option 2", "that" or
+  "as described". When a turn ends on a prose question that reads as a
+  decision, helm asks you once to put it on a card.
+
+Never bury an ask in a report.
 
 ## Limits
 
@@ -1989,6 +2073,75 @@ export class Bus {
           },
         },
         (args) => this.#requestApproval(sessionId, args),
+      ),
+      tool(
+        "ask_decision",
+        "Puts a decision to the user as a card that carries its own brief: " +
+          "use it whenever the user is to choose among options or settle " +
+          "how something should go, instead of ending your turn on a " +
+          "question. The user reads the card cold, among many sessions, " +
+          "often hours later, and sees nothing else of this conversation: " +
+          "so say everything it needs in full, and never lean on words it " +
+          'does not carry ("option 2", "as described", "the two ' +
+          'conditions"). The card shows the decision, why, and each option ' +
+          "as a button with what it means, in this session and under Needs " +
+          'you. Their choice reaches you as their message "Decided: ' +
+          '<decision> → <label>". Words from its box are discussion, not ' +
+          "an answer: the card stands, so answer them, and if the decision " +
+          "changed (a condition, a new option, a new recommendation) call " +
+          "this again with the same id and the whole new brief, which " +
+          "replaces the card. It stands through later turns until they " +
+          "choose, so never ask it again in a later report. If it is moot, " +
+          "or you settled it yourself, take it back with withdraw. For a " +
+          "go on one act (merge, push, send) use request_approval. It does " +
+          "not block: call it, then end your turn or carry on with what " +
+          "does not depend on it.",
+        {
+          id: {
+            type: "string",
+            description: "Your short name for this decision, in kebab " +
+              'case ("ledger-cleanup"): asked again, the same id replaces ' +
+              "its card.",
+          },
+          decision: {
+            type: "string",
+            description: "One line that stands alone: what is to be " +
+              "decided, naming the thing itself.",
+            optional: true,
+          },
+          why: {
+            type: "string",
+            description: "One to three sentences for someone with no " +
+              "context: the problem, why it is theirs to decide, why now.",
+            optional: true,
+          },
+          options: {
+            type: "objects",
+            description: '2 to 4 options, each {"label": a few words for ' +
+              'its button, "means": one line on what choosing it does and ' +
+              'costs, "recommended"?: true for the one you recommend}.',
+            optional: true,
+          },
+          more: {
+            type: "string",
+            description: "Longer background in markdown, folded behind " +
+              '"more": numbers, trade-offs, what was ruled out.',
+            optional: true,
+          },
+          link: {
+            type: "string",
+            description: "A URL of what it is about.",
+            optional: true,
+          },
+          withdraw: {
+            type: "string",
+            description: "Instead of asking: takes the card with this id " +
+              "back, with one line on why (moot, settled). Give only id " +
+              "and withdraw.",
+            optional: true,
+          },
+        },
+        (args) => this.#askDecision(sessionId, args),
       ),
       tool(
         "propose_handoff",
@@ -4821,9 +4974,117 @@ export class Bus {
       "and conditions []: a message of theirs about something else leaves " +
       "it standing, and helm says so on that message, or tells you if they " +
       "took it down unanswered. " +
-      `${cardsLine(this.#port.store.attention(caller.id))} Say in your ` +
-      "final message what waits on their go, naming each card, and end " +
-      "your turn.";
+      `${cardsLine(this.#port.store.attention(caller.id))} The card ` +
+      "stands on its own through later turns: do not ask for this go " +
+      "again in your reports. End your turn.";
+  }
+
+  /**
+   * A decision among options, put to the user as a standing card with its
+   * own brief (`ApprovalAsk.options`), or one taken back by its id.
+   */
+  async #askDecision(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const id = oneLine(this.#text(args.id, "id")).slice(0, MAX_DECISION_ID);
+    const state = () => this.#port.store.attention(caller.id);
+    if (typeof args.withdraw === "string" && args.withdraw.trim()) {
+      const why = oneLine(args.withdraw).slice(0, MAX_APPROVAL_DETAIL);
+      const card = (state()?.approvals ?? []).find((each) =>
+        each.approve.id === id
+      );
+      if (!card) return `No decision card "${id}" stands. Nothing changed.`;
+      this.#port.append([[caller.id, {
+        source: "helm",
+        kind: WAITING_ON_USER_KIND,
+        role: "system",
+        text: `Took back: Decide: ${card.approve.act} (${why})`,
+        toolName: null,
+        toolUseId: null,
+        parentToolUseId: null,
+        native: {
+          action: "",
+          withdrawn: true,
+          withdraws: id,
+          stacks: true,
+        } satisfies WaitingOnUserEvent,
+      }]]);
+      this.#port.changed(caller.id);
+      return `Took back your decision card “${card.approve.act}”: it is no ` +
+        `longer in Needs you. ${cardsLine(state())}`;
+    }
+    const parent = caller.parentId
+      ? this.#port.store.session(caller.parentId)
+      : undefined;
+    if (parent && !parent.archived) {
+      throw new BusError(
+        "a decision among options goes to your parent first, as your " +
+          "questions do: put it in your final message, with the options, " +
+          "what each means and the one you recommend, and end your turn. " +
+          "Your parent decides it or puts it to the user.",
+      );
+    }
+    const act = oneLine(this.#text(args.decision, "decision"))
+      .slice(0, MAX_APPROVAL_ACT);
+    const why = typeof args.why === "string" ? args.why.trim() : "";
+    if (why.length < MIN_DECISION_WHY) {
+      throw new BusError(
+        "why is missing or too short. The user reads this card with no " +
+          "other context: say in one to three sentences what the problem " +
+          "is, why it is theirs to decide, and why now.",
+      );
+    }
+    const options = decisionOptions(args.options);
+    if (typeof options === "string") throw new BusError(options);
+    let link: string | undefined;
+    if (typeof args.link === "string" && args.link.trim()) {
+      const url = sendLink(args.link.trim());
+      if (!url || !/^https?:/.test(url)) {
+        throw new BusError("link must be an http(s) URL.");
+      }
+      link = url;
+    }
+    const more = typeof args.more === "string" && args.more.trim()
+      ? args.more.trim().slice(0, MAX_DECISION_MORE)
+      : undefined;
+    const amended = (state()?.approvals ?? []).some((each) =>
+      each.approve.id === id
+    );
+    const action = `Decide: ${act}`;
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action }],
+      summary: action.slice(0, MAX_SUMMARY),
+    }, {
+      approve: {
+        act,
+        id,
+        why: why.slice(0, MAX_APPROVAL_DETAIL),
+        options,
+        ...(more ? { more } : {}),
+        ...(link ? { link } : {}),
+      },
+    });
+    const leans = leansOn(
+      [act, why, ...options.flatMap((each) => [each.label, each.means])]
+        .join(" "),
+    );
+    return `${amended ? "Replaced your card" : "Noted"}. helm shows the ` +
+      "user this decision as a card with its brief, in this session and " +
+      "under Needs you. Their choice comes to you as their message " +
+      `"Decided: ${act} → <label>". Words from its box are discussion: ` +
+      "the card stands, and helm says so on that message; amend it by " +
+      `calling ask_decision again with id "${id}", or take it back with ` +
+      "withdraw. It stands through later turns, so do not ask it again " +
+      "in your reports. " +
+      (leans
+        ? `Check: the card says “${leans}”. The user reads it cold: if ` +
+          "that names something the card itself does not explain, call " +
+          "again with the same id and say it in full. "
+        : "") +
+      `${cardsLine(state())} End your turn, or carry on with what does ` +
+      "not depend on it.";
   }
 
   /**

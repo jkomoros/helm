@@ -391,7 +391,7 @@ import {
   goalToldEvent,
 } from "./goal.ts";
 import type { BoardLookup } from "./board.ts";
-import type { PullSummary, RelayedWords } from "./types.ts";
+import type { AskedContext, PullSummary, RelayedWords } from "./types.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -427,12 +427,14 @@ import {
   mergesPull,
 } from "./land-allow.ts";
 import {
+  askingSentence,
   asksUser,
   type Attention,
   attentionOf,
   byWords,
   standingApprovals,
 } from "./attention.ts";
+import { askKey, readQuestion } from "../shared/answers.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
   KIND_GUIDANCE,
@@ -1670,6 +1672,7 @@ export class AgentHost implements HostApi {
   #tokenNames = new Map<string, string>();
   /** Null when the bus is turned off. */
   #bus: Bus | null;
+  #busConfig: BusConfig;
   /** Null when the coordinator or the bus is turned off. */
   #coordinator: Coordinator | null = null;
   #claims: ClaimsEngine;
@@ -1802,6 +1805,7 @@ export class AgentHost implements HostApi {
       ? new CheckoutGuard(options.config.helmDir)
       : null;
     const bus = options.config.bus ?? DEFAULT_BUS_CONFIG;
+    this.#busConfig = bus;
     this.#bus = bus.enabled
       ? new Bus(
         {
@@ -2445,6 +2449,81 @@ export class AgentHost implements HostApi {
     return this.#waits;
   }
 
+  /** The question each session was last asked to put on a card. */
+  #askGated = new Map<string, string>();
+  #askedCache = new Map<string, { seq: number; asked: AskedContext }>();
+
+  /**
+   * A question by last words, with what helm knows of it: the message it
+   * closed, and whether its agent has asked the same before.
+   */
+  #asked(session: StoredSession, attention: Attention): Attention & {
+    asked?: AskedContext;
+  } {
+    if (attention.question === undefined) return attention;
+    const seq = this.#store.attention(session.id)?.lastWords?.seq;
+    if (seq === undefined) return attention;
+    const cached = this.#askedCache.get(session.id);
+    if (cached?.seq === seq) return { ...attention, asked: cached.asked };
+    const key = askKey(attention.question);
+    const clip = (text: string) =>
+      text.length > ASKED_TEXT ? `…${text.slice(-ASKED_TEXT)}` : text;
+    const words = this.#store.ownWords(session.id, ASKED_WINDOW);
+    const same = words.filter((each) => {
+      const asked = askingSentence(each.text);
+      return asked !== null && askKey(asked) === key;
+    });
+    const newest = words.find((each) => each.seq === seq) ?? same[0];
+    if (!newest) return attention;
+    const first = same.at(-1);
+    const asked: AskedContext = {
+      text: clip(newest.text),
+      seq: newest.seq,
+      at: newest.at,
+      times: Math.max(1, same.length),
+      ...(first && first.seq !== newest.seq
+        ? { first: { seq: first.seq, at: first.at, text: clip(first.text) } }
+        : {}),
+    };
+    this.#askedCache.set(session.id, { seq, asked });
+    return { ...attention, asked };
+  }
+
+  /**
+   * The ask gate (`bus.askGate`): a session the user started ended its
+   * turn on a prose question that reads as a decision, with no card
+   * standing. The user would read that sentence cold, so helm asks the
+   * agent, once per question, to put it on a card with its brief.
+   */
+  #askGate(sessionId: string): void {
+    if (!this.#bus || !this.#busConfig.askGate) return;
+    const session = this.#store.session(sessionId);
+    if (
+      !session || session.archived || session.parentId !== null ||
+      session.role !== null
+    ) return;
+    const attention = this.#attentionOf(session, "idle");
+    const question = attention.question;
+    if (
+      question === undefined || attention.awaits || attention.approvals?.length
+    ) return;
+    const words = this.#store.attention(sessionId)?.lastWords?.text ?? "";
+    if (readQuestion(question, words).kind === "open") return;
+    const key = askKey(question);
+    if (this.#askGated.get(sessionId) === key) return;
+    this.#askGated.set(sessionId, key);
+    // The turn the gate itself started is not sent back again: asked to
+    // reword its question, the agent did, and that one stands.
+    const state = this.#store.attention(sessionId);
+    const prompt = state?.lastPromptSeq
+      ? this.#store.event(sessionId, state.lastPromptSeq)
+      : undefined;
+    if (prompt?.text?.startsWith(ASK_GATE_LEAD)) return;
+    this.#wake(sessionId, askGateText(question)).catch((error) =>
+      console.error("helm: the ask gate could not reach", sessionId, error)
+    );
+  }
+
   /**
    * Wakes a waiting session: helm's prompt, recorded and given in its
    * queue, as the coordinator's "carry on" is. Rejects if its agent could
@@ -2489,7 +2568,7 @@ export class AgentHost implements HostApi {
     // the user's tap is that same decision ("can you start it?"): the
     // proposal's own row carries it, so Needs you shows it once.
     if (byWords(base) && this.#proposalHeld(session.id)) {
-      return { unread: base.unread, asks: false };
+      return cardsAlone(base, false);
     }
     // Notes have no change to ship: no lifecycle notice for them.
     if (base.lifecycle && this.#noCode(session)) delete base.lifecycle;
@@ -2499,11 +2578,7 @@ export class AgentHost implements HostApi {
       (this.#notes(session) && this.#notesQuiet(session.id, base)) ||
       (this.#question(session) && byWords(base))
     ) {
-      return {
-        unread: base.unread,
-        asks: false,
-        ...(base.lifecycle ? { lifecycle: base.lifecycle } : {}),
-      };
+      return cardsAlone(base, true);
     }
     if (
       session.archived || status === "working" || !state || !this.#waits
@@ -2512,7 +2587,9 @@ export class AgentHost implements HostApi {
     if (
       this.#waits.openOf(session.id) && !this.#waits.waitsOnUser(session.id)
     ) return cardsAlone(base, false);
-    if (base.awaits?.kind === "action") return base;
+    // A card stands whatever its wait's deadline: a question or pitch
+    // beside it does not put the deadline's card in its place.
+    if (base.awaits?.kind === "action" || base.approvals?.length) return base;
     const deadline = this.#waits.deadlineOf(session.id, state);
     return deadline
       ? {
@@ -4372,7 +4449,7 @@ export class AgentHost implements HostApi {
       ),
       context: unfolded ? null : this.#contextOf(session).summary(),
       group: shownDir(session.groupRoot ?? session.repoRoot),
-      ...this.#attentionOf(session),
+      ...this.#asked(session, this.#attentionOf(session)),
       ...this.#landAllowedOf(session.id),
       ...this.#awaitingOf(session),
       ...this.#waitOf(session),
@@ -4819,7 +4896,8 @@ export class AgentHost implements HostApi {
     const parent = parentId ? this.#store.session(parentId) : undefined;
     if (!parent) return;
     const asked = attentionOf(parent, this.#store.attention(parent.id));
-    if (!byWords(asked)) return;
+    // Done is the session's: it would take its standing cards down too.
+    if (!byWords(asked) || asked.approvals?.length) return;
     this.#store.setSeen(parent.id, { doneSeq: parent.lastSeq });
     this.#notify({ type: "session", session: this.#report(parent) });
   }
@@ -10528,6 +10606,14 @@ export class AgentHost implements HostApi {
           `in Needs you: ${named(standing)}. This message answers none of ` +
           `them. If they are no longer needed, take them back with ` +
           `park_until and conditions [].)`;
+      // A decision is discussed from its own box: its card stays, whole.
+      if (standing.some((each) => each.decision)) {
+        text += `\n\n(A decision card stands until the user chooses. ` +
+          `Answer what they said; if the decision changed, call ` +
+          `ask_decision again with the same id and the whole new brief, ` +
+          `and if it is moot take it back with its withdraw. Do not ask ` +
+          `it again in prose.)`;
+      }
     } else if (answered && standing.length > 0) {
       typed ??= text;
       text = `${text}\n\n(This answers your Approve card for ` +
@@ -13253,6 +13339,7 @@ export class AgentHost implements HostApi {
           )?.text ?? "",
       );
       this.#watchTurnEnded(session);
+      this.#askGate(session.id);
     }
   }
 
@@ -14723,6 +14810,28 @@ function promptAsk(command: PromptCommand): PromptAsk {
  * longer asks: its standing Approve cards alone, each still waiting on the
  * user, the newest as `awaits`; or nothing that asks.
  */
+/** How many of a session's own messages a question is traced back through. */
+const ASKED_WINDOW = 60;
+/** How much of a message an ask's card is sent. */
+const ASKED_TEXT = 6000;
+
+const ASK_GATE_LEAD =
+  "[From helm, not the user] Your turn ended on a question: ";
+
+/** What helm tells an agent whose turn ended on a decision asked in prose. */
+export function askGateText(question: string): string {
+  return `${ASK_GATE_LEAD}` +
+    `“${question}” The user will read that sentence cold, as a card under ` +
+    `Needs you, among many sessions and without this conversation. If it ` +
+    `is theirs to decide, put it on a card now, with its own brief: ` +
+    `ask_decision (the decision in one line, why, each option with what ` +
+    `it means, the one you recommend), or request_approval for a go on ` +
+    `one act. Then end your turn in a sentence, without asking again. If ` +
+    `it is only a quick question in a conversation they are in, ask it ` +
+    `again as your last paragraph, worded to stand alone. helm says this ` +
+    `once per question.`;
+}
+
 function cardsAlone(base: Attention, lifecycle: boolean): Attention {
   const newest = base.approvals?.at(-1);
   return {
@@ -14732,7 +14841,9 @@ function cardsAlone(base: Attention, lifecycle: boolean): Attention {
       ? {
         awaits: {
           kind: "action",
-          action: `Approve: ${newest.approve.act}`,
+          action: `${
+            newest.approve.options ? "Decide" : "Approve"
+          }: ${newest.approve.act}`,
           approve: newest.approve,
         },
         approvals: base.approvals,

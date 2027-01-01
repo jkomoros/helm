@@ -925,7 +925,7 @@ export function busConfig(raw: unknown): BusConfig {
     if (key === "maxLiveSessions") continue;
     if (!(key in config)) throw new Error(`helm config: unknown bus.${key}`);
   }
-  for (const key of ["enabled", "nativeSubagents"] as const) {
+  for (const key of ["enabled", "nativeSubagents", "askGate"] as const) {
     if (given[key] === undefined) continue;
     if (typeof given[key] !== "boolean") {
       throw new Error(`helm config: bus.${key} must be true or false`);

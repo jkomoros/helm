@@ -944,6 +944,52 @@ export function createApiV1Handler(options: ApiV1Options) {
         };
       }
       case "approval": {
+        const options = isRecord(data.approve) &&
+            Array.isArray(data.approve.options)
+          ? data.approve.options
+          : null;
+        if (options) {
+          // A decision among options: `decide:<n>` chooses one, which
+          // answers its card; a reply is discussion and leaves it standing.
+          const chosen = /^decide:(\d+)$/.exec(action);
+          const option = chosen ? options[Number(chosen[1])] : undefined;
+          if (isRecord(option) && typeof option.label === "string") {
+            return {
+              ok: true,
+              command: {
+                id,
+                issuedBy,
+                kind: "prompt",
+                sessionId: need.sessionId,
+                text: `Decided: ${need.title} → ${option.label}${
+                  text?.trim() ? `\n\n${text.trim()}` : ""
+                }`,
+                answersApproval: true,
+                ...cardOf(data),
+              },
+            };
+          }
+          if (action === "reply" && text?.trim()) {
+            return {
+              ok: true,
+              command: {
+                id,
+                issuedBy,
+                kind: "prompt",
+                sessionId: need.sessionId,
+                text: text.trim(),
+              },
+            };
+          }
+          if (action !== "done") {
+            return {
+              ok: false,
+              code: "bad-action",
+              message: 'A decision accepts "decide:<n>" for one of its ' +
+                'options, "reply" with text, or "done".',
+            };
+          }
+        }
         if (action === "approve") {
           const approve = isRecord(data.approve) ? data.approve : {};
           const act = typeof approve.act === "string"

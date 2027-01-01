@@ -1335,6 +1335,28 @@ export class Store {
     return this.#folds.of(ATTENTION_FOLD, id);
   }
 
+  /**
+   * The newest things the session's own agent said, newest first, each
+   * whole: what a question is traced back through (`AskedContext`).
+   */
+  ownWords(
+    id: string,
+    limit: number,
+  ): { seq: number; at: string; text: string }[] {
+    return this.#all(
+      `SELECT seq, ts, text, native FROM ${EVENTS}
+       WHERE session_id = ? AND kind = 'assistant' AND source = 'provider'
+         AND parent_tool_use_id IS NULL AND text IS NOT NULL AND text <> ''
+       ORDER BY seq DESC LIMIT ?`,
+      id,
+      limit,
+    ).map((row) => ({
+      seq: row.seq as number,
+      at: row.ts as string,
+      text: wholeText(row),
+    }));
+  }
+
   #attentionFromLog(id: string): AttentionState | undefined {
     const row = this.#get(
       "SELECT seen_seq, done_seq FROM sessions WHERE id = ?",
@@ -1362,6 +1384,7 @@ export class Store {
          json_extract(native, '$.withdrawn') AS withdrawn,
          json_extract(native, '$.browser') AS browser FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
+         AND json_extract(native, '$.withdraws') IS NULL
        ORDER BY seq DESC LIMIT 1`,
       id,
     );

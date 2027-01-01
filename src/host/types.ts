@@ -474,6 +474,11 @@ export interface WaitingOnUserEvent {
    */
   withdrawn?: boolean;
   /**
+   * With `withdrawn`: the `id` of the one decision card taken back
+   * (`ask_decision` with `withdraw`). The other cards stand.
+   */
+  withdraws?: string;
+  /**
    * Written by a helm whose Approve cards stack (`StandingApproval`): this
    * event leaves the cards asked before it standing. One without it, from
    * before, replaced the card standing then, and is read so still.
@@ -519,16 +524,59 @@ export interface BrowserHandOver {
 }
 
 /**
+ * What helm itself knows of a question a session's last words asked: the
+ * message it closed, and, when the agent has asked the same thing before
+ * (restated at the end of later reports), how often and since when.
+ */
+export interface AskedContext {
+  /** The message that asked it, its end kept if it is long. */
+  text: string;
+  seq: number;
+  at: string;
+  /** How many of its recent messages ended on this same question. */
+  times: number;
+  /** The first of them, when `times` is more than 1. */
+  first?: { seq: number; at: string; text: string };
+}
+
+/** One option of a decision (`ApprovalAsk.options`). */
+export interface DecisionOption {
+  /** A few words: what the button says. */
+  label: string;
+  /** One line: what choosing it means. */
+  means: string;
+  /** The one the agent recommends, if any. */
+  recommended?: boolean;
+}
+
+/**
  * An act an agent stopped short of because it needs the user's go: merge
  * this pull request, deploy, send, delete. The user's Approve is their
  * words "Approved: <act>", given to the agent as their message, and nothing
  * more: it widens no permission.
  */
 export interface ApprovalAsk {
-  /** One line: the act, as the agent put it ("Merge PR #12 in acme/app"). */
+  /**
+   * One line: the act, as the agent put it ("Merge PR #12 in acme/app").
+   * For a decision (`options`), the decision itself, standing alone.
+   */
   act: string;
   /** A sentence or two more, if the agent gave them. */
   detail?: string;
+  /**
+   * A decision among options (`ask_decision`), not a go on one act: the
+   * card carries its own brief, so it reads cold. The user's answer is
+   * their words "Decided: <act> → <label>". Words from its box are
+   * discussion and leave it standing; the agent amends it by asking the
+   * same `id` again.
+   */
+  options?: DecisionOption[];
+  /** The agent's name for a decision: asked again, it replaces its card. */
+  id?: string;
+  /** A decision's why: the problem, and why it is the user's now. */
+  why?: string;
+  /** A decision's longer body, in markdown, folded behind "more". */
+  more?: string;
   /** A link to what it is about: the pull request, the deploy. */
   link?: string;
   /**
@@ -1386,6 +1434,11 @@ export interface SessionRecord extends StoredSession {
    * the human sees what it wants.
    */
   question?: string;
+  /**
+   * With `question`: what helm knows of the ask, so its card reads away
+   * from the session's own page. See `AskedContext`.
+   */
+  asked?: AskedContext;
   /**
    * A change of its shipped or its CI broke, and the human has not opened
    * it or said it is done since. See `lifecycle-watch.ts`.

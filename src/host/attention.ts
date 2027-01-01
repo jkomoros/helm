@@ -152,17 +152,52 @@ function attentionOfWords(
   }
   const newest = approvals.at(-1);
   if (newest) {
+    // A card may stand for days: a pitch, plan or question that came after
+    // it waits on the user beside it, not hidden behind it.
+    // A question counts only from a later turn than the newest card: the
+    // words that close the turn that raised a card are about that card.
+    const beside = besideCards(
+      session,
+      state,
+      parentIdle,
+      unread,
+      open,
+      state.lastPromptSeq > newest.seq,
+    );
+    if (beside) return { ...beside, approvals };
     return {
       unread,
       asks: true,
       awaits: {
         kind: "action",
-        action: `Approve: ${newest.approve.act}`,
+        action: `${
+          newest.approve.options ? "Decide" : "Approve"
+        }: ${newest.approve.act}`,
         approve: newest.approve,
       },
       approvals,
     };
   }
+  return besideCards(session, state, parentIdle, unread, open, true) ??
+    wordsAlone(state, unread, open, working);
+}
+
+/**
+ * What it waits on the user for that can stand beside its cards: a pitch
+ * or plan it marked, or the question its last words ended on. Null for
+ * neither.
+ */
+function besideCards(
+  session: Pick<StoredSession, "status" | "parentId">,
+  state: AttentionState,
+  parentIdle: boolean,
+  unread: boolean,
+  open: (seq: number) => boolean,
+  /** Whether its last words may ask: see the caller. */
+  mayAsk: boolean,
+): Attention | null {
+  const words = state.lastWords;
+  const working = session.status === "working";
   const marked = state.marked;
   // The user took it off their overview: done with it, as Mark as done is,
   // question and all.
@@ -171,7 +206,7 @@ function attentionOfWords(
   if (
     marked?.dismissed && marked.byAgent && marked.seq > (words?.seq ?? 0)
   ) {
-    return { unread, asks: false };
+    return null;
   }
   if (
     marked && marked.byAgent && open(marked.seq) &&
@@ -184,11 +219,28 @@ function attentionOfWords(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  const question = words && !working &&
+  const question = words && !working && mayAsk &&
       (session.parentId === null || parentIdle) && open(words.seq)
     ? askingSentence(words.text)
     : null;
   if (question !== null) return { unread, asks: true, question };
+  return null;
+}
+
+/** A go or a step helm guesses from its last words, with no card asked. */
+function wordsAlone(
+  state: AttentionState,
+  unread: boolean,
+  open: (seq: number) => boolean,
+  working: boolean,
+): Attention {
+  const words = state.lastWords;
+  const marked = state.marked;
+  if (
+    marked?.dismissed && marked.byAgent && marked.seq > (words?.seq ?? 0)
+  ) {
+    return { unread, asks: false };
+  }
   // Its last words say it waits on the user's go, and it did not call
   // `request_approval`: the go is the user's to give, parent or not.
   const go = words && !working && open(words.seq)
@@ -246,6 +298,8 @@ export interface CardStanding {
   seq: number;
   act: string;
   state: "open" | "dismissed";
+  /** A decision among options (`ask_decision`), not a go on an act. */
+  decision?: true;
 }
 
 /**
@@ -264,6 +318,7 @@ export function standingApprovals(
     seq: each.seq,
     act: each.approve.act,
     state: each.seq > state.doneSeq ? "open" : "dismissed",
+    ...(each.approve.options ? { decision: true as const } : {}),
   }));
 }
 
@@ -273,11 +328,13 @@ export function standingApprovals(
  */
 export function cardsLine(state: AttentionState | undefined): string {
   const open = standingApprovals(state).filter((each) => each.state === "open");
+  // Approve cards by name, as agents know them; with a decision, cards.
+  const card = open.some((each) => each.decision) ? "card" : "Approve card";
   if (!open.length) return "You have no Approve cards standing.";
   const acts = open.map((each) => `“${each.act}”`).join(", ");
   return open.length === 1
-    ? `You have 1 Approve card standing: ${acts}.`
-    : `You have ${open.length} Approve cards standing, each answered on its ` +
+    ? `You have 1 ${card} standing: ${acts}.`
+    : `You have ${open.length} ${card}s standing, each answered on its ` +
       `own: ${acts}.`;
 }
 

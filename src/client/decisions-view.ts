@@ -41,6 +41,7 @@ import {
   decisionCard,
 } from "./decision-view.ts";
 import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
+import { ago } from "./details.ts";
 import type { NewCommand } from "./connection.ts";
 import {
   CONFIG_RESTART_NOTE,
@@ -746,6 +747,7 @@ function approvalDecision(
   if (ask.handoff) return handoffDecision(ctx, session, ask);
   if (ask.model) return modelDecision(ctx, session, ask);
   if (ask.config) return configDecision(ctx, session, ask);
+  if (ask.options?.length) return choiceDecision(ctx, session, ask, seq);
   const busy = seq === undefined
     ? `approve:${session.id}`
     : `approve:${session.id}:${seq}`;
@@ -838,6 +840,69 @@ function approvalDecision(
         }],
       }
       : {}),
+    busy: ctx.busy.has(busy),
+  };
+}
+
+/**
+ * A decision among options the agent put on a card (`ask_decision`): the
+ * decision, why, and each option as a button beside what it means. The
+ * card is the whole brief, so it reads cold. An option answers it; words
+ * from its box are discussion, and leave it standing.
+ */
+function choiceDecision(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+  ask: ApprovalAsk,
+  seq?: number,
+): Decision {
+  const busy = seq === undefined
+    ? `approve:${session.id}`
+    : `approve:${session.id}:${seq}`;
+  const options = ask.options ?? [];
+  const answers: DecisionAnswer[] = options.map((each) => ({
+    label: each.label,
+    title: `Decide: ${each.label}`,
+    means: each.means,
+    ...(each.recommended
+      ? { recommended: true, primary: true, key: "y" as const }
+      : {}),
+    run: () => {
+      ctx.tell(
+        session,
+        `Decided: ${ask.act} → ${each.label}`,
+        busy,
+        undefined,
+        [],
+        true,
+        seq ?? true,
+      );
+    },
+  }));
+  if (ask.link) {
+    const link = ask.link;
+    answers.push({
+      label: "Open ↗",
+      title: `Open ${link}`,
+      run: () => void open(link, "_blank", "noopener"),
+    });
+  }
+  return {
+    key: `decide:${session.id}:${ask.id ?? ask.act}`,
+    tone: "pitch",
+    label: "Decide",
+    ask: html`<p class="approve-act"><strong>${
+      inlineMarkdown(ask.act)
+    }</strong></p>${ask.why ? markdown(ask.why) : nothing}`,
+    ...(ask.more ? { context: ask.more, contextBehind: true } : {}),
+    answers,
+    box: {
+      placeholder: "Ask about it, or tell it something else…",
+      send: "Send",
+      title: "Send it these words: the card stands until you choose",
+      attach: ctx.replyFiles(busy),
+      run: (text, files) => ctx.tell(session, text, busy, undefined, files),
+    },
     busy: ctx.busy.has(busy),
   };
 }
@@ -1327,7 +1392,13 @@ function questionDecision(
 ): Decision | null {
   if (!session.asks || session.awaits || !session.question) return null;
   const question = session.question;
-  const words = newestWords(ctx, session);
+  // Away from its own page the chat is not loaded: helm sends the message
+  // that asked with the session, so the card reads the same everywhere.
+  const shown = newestWords(ctx, session);
+  const asked = session.asked;
+  const words = shown.text || !asked
+    ? shown
+    : { text: asked.text, seq: asked.seq };
   const quoted = { quote: question, seq: words.seq };
   const busy = `answer:${session.id}`;
   const read = readQuestion(question, words.text);
@@ -1359,9 +1430,19 @@ function questionDecision(
     key: `question:${session.id}:${question}`,
     tone: "asks",
     label: "Asks you",
+    ...(asked ? { meta: askedMeta(asked, Date.now()) } : {}),
     ask: markdown(parts.ask),
     lead: parts.lead,
-    context: parts.context,
+    // Asked before: the message that first asked it is where it was laid
+    // out, so its words close the context, which is what shows folded.
+    context: asked?.first
+      ? `${parts.context}\n\n**When it first asked, ${
+        ago(asked.first.at)
+      }:**\n\n${
+        // All of that message but its closing paragraph, the question.
+        asked.first.text.split(/\n\s*\n/).slice(0, -1).join("\n\n") ||
+        asked.first.text}`.trim()
+      : parts.context,
     answers,
     other: read.kind === "choices",
     box: {
@@ -1381,6 +1462,19 @@ function questionDecision(
     }],
     busy: ctx.busy.has(busy),
   };
+}
+
+/**
+ * When a question was asked, and how often: "asked 2 h ago", or "asked 23
+ * times since 16 h ago", for one restated at the end of later reports.
+ */
+export function askedMeta(
+  asked: NonNullable<SessionRecord["asked"]>,
+  now: number,
+): string {
+  return asked.first && asked.times > 1
+    ? `asked ${asked.times} times since ${ago(asked.first.at, now)}`
+    : `asked ${ago(asked.at, now)}`;
 }
 
 /** The agent's newest words in the open session's chat, if they show. */

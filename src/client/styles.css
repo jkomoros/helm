@@ -3354,6 +3354,55 @@ details.bus[open] .bus-who {
   text-align: left;
 }
 
+/* A decision's options: each button with what it means beside it. */
+.decision-answers.options {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.decision-answers.options button {
+  grid-column: 1;
+}
+
+.decision-means {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.decision-recommended {
+  color: var(--tone, var(--waiting));
+  font-weight: 650;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.decision-meta {
+  margin-left: 8px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+@media (max-width: 560px) {
+  .decision-answers.options {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .decision-answers.options button,
+  .decision-means {
+    grid-column: 1;
+  }
+  .decision-means {
+    margin-bottom: 8px;
+  }
+}
+
 .decision-reply {
   display: flex;
   flex-wrap: wrap;

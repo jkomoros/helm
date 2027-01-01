@@ -630,17 +630,18 @@ typed, and it is what a relay carries; else `native.text`.
 In `helm.config.json` under `bus`, with these defaults. Each refusal is a tool
 error the agent reads.
 
-| Key                 | Default | Bounds                                                           |
-| ------------------- | ------- | ---------------------------------------------------------------- |
-| `maxDepth`          | 2       | Generations below a session the human started.                   |
-| `maxLiveChildren`   | 0       | Children of one parent working at once; 0, no limit.             |
-| `messagesPerMinute` | 10      | Spawns and messages one session may send.                        |
-| `spawnsPerHour`     | 20      | Sessions started in one family tree.                             |
-| `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.  |
-| `chatterRounds`     | 3       | Round trips two sessions may trade with no work; 0 turns it off. |
-| `burn*`             |         | The burn watch's thresholds: see below.                          |
-| `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                 |
-| `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                     |
+| Key                 | Default | Bounds                                                            |
+| ------------------- | ------- | ----------------------------------------------------------------- |
+| `maxDepth`          | 2       | Generations below a session the human started.                    |
+| `maxLiveChildren`   | 0       | Children of one parent working at once; 0, no limit.              |
+| `messagesPerMinute` | 10      | Spawns and messages one session may send.                         |
+| `spawnsPerHour`     | 20      | Sessions started in one family tree.                              |
+| `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.   |
+| `chatterRounds`     | 3       | Round trips two sessions may trade with no work; 0 turns it off.  |
+| `askGate`           | true    | A decision asked in prose is sent back once for a card (asks.md). |
+| `burn*`             |         | The burn watch's thresholds: see below.                           |
+| `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                  |
+| `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                      |
 
 The rates alone would let a parent and child thank each other all night. Three
 things stop that, in order.

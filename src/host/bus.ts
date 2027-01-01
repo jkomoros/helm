@@ -5012,6 +5012,17 @@ export class Bus {
         } satisfies WaitingOnUserEvent,
       }]]);
       this.#port.changed(caller.id);
+      // Its park, if that is still what the session waits on and no other
+      // card rides on it, ends with it: nothing is left to time out.
+      const open = standingApprovals(state()).some((each) =>
+        each.state === "open"
+      );
+      const parked = this.#port.standingNote?.(caller.id) ?? "";
+      if (
+        !open && parked.includes(`Decide: ${card.approve.act.slice(0, 40)}`)
+      ) {
+        await this.#parkUntil(caller.id, { conditions: [], summary: "" });
+      }
       return `Took back your decision card “${card.approve.act}”: it is no ` +
         `longer in Needs you. ${cardsLine(state())}`;
     }

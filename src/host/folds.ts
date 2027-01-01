@@ -342,6 +342,8 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
           : undefined;
         const cards = foldApprovals(state.approvals ?? [], record);
         if (cards) state.approvals = cards;
+        // One decision card taken back: what else it waits on stands.
+        if (typeof native?.withdraws === "string") return true;
         state.waiting = {
           seq: record.seq,
           action: String(native?.action ?? ""),

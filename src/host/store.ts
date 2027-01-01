@@ -1384,6 +1384,7 @@ export class Store {
          json_extract(native, '$.withdrawn') AS withdrawn,
          json_extract(native, '$.browser') AS browser FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
+         AND json_extract(native, '$.withdraws') IS NULL
        ORDER BY seq DESC LIMIT 1`,
       id,
     );

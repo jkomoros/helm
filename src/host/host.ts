@@ -2512,6 +2512,13 @@ export class AgentHost implements HostApi {
     const key = askKey(question);
     if (this.#askGated.get(sessionId) === key) return;
     this.#askGated.set(sessionId, key);
+    // The turn the gate itself started is not sent back again: asked to
+    // reword its question, the agent did, and that one stands.
+    const state = this.#store.attention(sessionId);
+    const prompt = state?.lastPromptSeq
+      ? this.#store.event(sessionId, state.lastPromptSeq)
+      : undefined;
+    if (prompt?.text?.startsWith(ASK_GATE_LEAD)) return;
     this.#wake(sessionId, askGateText(question)).catch((error) =>
       console.error("helm: the ask gate could not reach", sessionId, error)
     );
@@ -2580,7 +2587,9 @@ export class AgentHost implements HostApi {
     if (
       this.#waits.openOf(session.id) && !this.#waits.waitsOnUser(session.id)
     ) return cardsAlone(base, false);
-    if (base.awaits?.kind === "action") return base;
+    // A card stands whatever its wait's deadline: a question or pitch
+    // beside it does not put the deadline's card in its place.
+    if (base.awaits?.kind === "action" || base.approvals?.length) return base;
     const deadline = this.#waits.deadlineOf(session.id, state);
     return deadline
       ? {
@@ -4887,7 +4896,8 @@ export class AgentHost implements HostApi {
     const parent = parentId ? this.#store.session(parentId) : undefined;
     if (!parent) return;
     const asked = attentionOf(parent, this.#store.attention(parent.id));
-    if (!byWords(asked)) return;
+    // Done is the session's: it would take its standing cards down too.
+    if (!byWords(asked) || asked.approvals?.length) return;
     this.#store.setSeen(parent.id, { doneSeq: parent.lastSeq });
     this.#notify({ type: "session", session: this.#report(parent) });
   }
@@ -14805,9 +14815,12 @@ const ASKED_WINDOW = 60;
 /** How much of a message an ask's card is sent. */
 const ASKED_TEXT = 6000;
 
+const ASK_GATE_LEAD =
+  "[From helm, not the user] Your turn ended on a question: ";
+
 /** What helm tells an agent whose turn ended on a decision asked in prose. */
 export function askGateText(question: string): string {
-  return `[From helm, not the user] Your turn ended on a question: ` +
+  return `${ASK_GATE_LEAD}` +
     `“${question}” The user will read that sentence cold, as a card under ` +
     `Needs you, among many sessions and without this conversation. If it ` +
     `is theirs to decide, put it on a card now, with its own brief: ` +

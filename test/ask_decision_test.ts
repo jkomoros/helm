@@ -266,6 +266,54 @@ Deno.test("the ask gate says it once per question, and leaves open questions be"
   await r.host.stop();
 });
 
+Deno.test("the ask gate leaves the question its own note got reworded", async () => {
+  const r = await rig({ bus: { askGate: true } });
+  const id = await r.start();
+  r.driver.calls = [];
+  r.finish(id, COLD);
+  await settle();
+  assertEquals(prompts(r, id).length, 1);
+  r.finish(
+    id,
+    "Shall I move a closed account's text out of the ledger into a side " +
+      "store, starting once the current stack is through CI?",
+  );
+  await settle();
+  assertEquals(prompts(r, id).length, 1);
+  assertEquals(record(r, id).asks, true);
+  await r.host.stop();
+});
+
+Deno.test("taking one decision back leaves what else it waits on", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_decision", BRIEF);
+  const step = await r.driver.tool(id, "waiting_on_user", {
+    action: "Run `make seed` on the staging box",
+  });
+  assertEquals(step.isError, false, step.text);
+  const back = await r.driver.tool(id, "ask_decision", {
+    id: "ledger-cleanup",
+    withdraw: "Settled by the launch date.",
+  });
+  assertEquals(back.isError, false, back.text);
+  r.finish(id, "Waiting on the seed.");
+  await settle();
+  const after = record(r, id);
+  assertEquals(after.approvals, undefined);
+  assertEquals(after.asks, true);
+  assertEquals(
+    after.awaits?.kind === "action" && after.awaits.action,
+    "Run `make seed` on the staging box",
+  );
+  // A store opened on the same log reads it the same way.
+  assertEquals(
+    r.store.attention(id)?.waiting?.action,
+    "Run `make seed` on the staging box",
+  );
+  await r.host.stop();
+});
+
 Deno.test("a prose ask carries the message that asked it, and how often it was asked", async () => {
   const r = await rig();
   const id = await r.start();

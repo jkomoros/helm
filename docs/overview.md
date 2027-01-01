@@ -103,19 +103,22 @@ From the top:
    of the `pitch` mark: "PITCH v3 · marked by the agent · 2 turns ago" (or
    "marked by you" for the user's override, with "your words" on a prompt of
    theirs), the text as helm copied it, and "what changed since v2 ▸", which
-   opens a paragraph redline in place of the text. Approve, and a box to push
-   back in: what is sent there goes to the agent, then records a `revise`
-   decision with its words as the note. The pitch or plan the session waits on
-   is headed "Waits on your decision", and its Approve takes `y`. Other labels
-   (`plan`, `report`, `done-when`, the user's own) follow as cards of their own,
-   newest first; the overview has no control to mark one. Mark cards are drawn
-   whole while they are open: they are the point. Below the open ones, one quiet
-   "N earlier ▸" lists the closed ones, one line each, in the same order: a mark
-   the user decided on, "pitch v1 · you pushed back · 2 turns ago ▸" or "plan v1
-   · approved ✓ ▸", which opens the whole card under it; then one gone stale;
-   then one dismissed, "report v2 · dismissed ▸", with Put back. A new version
-   of the label replaces it, open again. With no mark open, the newest closed
-   one keeps its line above "N earlier", unless the user dismissed a newer one
+   opens a paragraph redline in place of the text. Approve, and a box whose
+   words go as the notes of an approval ("Approve with notes") or as a push back
+   ("Push back"): one `prompt` with `decides`, so helm records the decision
+   before the words reach the agent, framed as it. Approve with words or files
+   in the box sends them as its notes: it never drops them. The pitch or plan
+   the session waits on is headed "Waits on your decision", and its Approve
+   takes `y`, except while its box holds words. Other labels (`plan`, `report`,
+   `done-when`, the user's own) follow as cards of their own, newest first; the
+   overview has no control to mark one. Mark cards are drawn whole while they
+   are open: they are the point. Below the open ones, one quiet "N earlier ▸"
+   lists the closed ones, one line each, in the same order: a mark the user
+   decided on, "pitch v1 · you pushed back · 2 turns ago ▸" or "plan v1 ·
+   approved ✓ ▸", which opens the whole card under it; then one gone stale; then
+   one dismissed, "report v2 · dismissed ▸", with Put back. A new version of the
+   label replaces it, open again. With no mark open, the newest closed one keeps
+   its line above "N earlier", unless the user dismissed a newer one
    (`liftedMark`): where the session last stood is never only behind the fold. A
    mark gone **stale** folds the same way, so nothing on the overview reads as
    something the user still owes when it may no longer hold (`markStale` in
@@ -809,8 +812,20 @@ record.
   user's: it is not reported to the parent, a parent's message waits for it to
   end and cannot stop it, as with a turn the user typed, and `list_sessions`
   counts the note as the user speaking there. `read_session` does not show the
-  note's text, since it may hold the user's words. Push back is a record and the
-  message the user sends with it.
+  note's text, since it may hold the user's words.
+- Words sent from a pitch's card carry the decision (`PromptCommand.decides`):
+  helm checks and writes the `helm.decided` first, then gives the words behind
+  its own frame: "[From helm, not the user] The user approved your pitch v2. …
+  The notes they gave with it follow." or "… The user pushed back on your pitch
+  v2, from its card: it is NOT approved. …". A version replaced meanwhile
+  refuses the command, nothing is sent, and the words stay in the box.
+- While a pitch or plan the agent marked waits (its label's current version,
+  undecided, not dismissed, not stale), every other message of the user's goes
+  with helm's line "(Your pitch v2 still waits on the user's decision on its
+  card: this message does not approve it, …)". It keeps waiting across those
+  replies, as an Approve card does: only a decision, a dismissal or Done ends
+  it, or, for Needs you, a question the agent asked since, which comes first.
+  The agent guidance says the same: only helm's note approves a mark.
 - An agent notes assumptions only through `note_assumption`, which takes text
   and `replaces`: helm writes the id, the origin and the session (the caller).
   No bus tool settles one; `settle-assumption` comes only from the web half and
@@ -872,8 +887,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   Nothing on the page lists dismissed marks.
 - Dismissing does not unpark a session or count as a reply: it records the view,
   and the session's next turn starts as it would have.
-- Push back records `revise` once the message has gone; if it fails to send,
-  nothing is recorded, and the words and the push-back stay for the next try.
+- A decision with words is recorded before the message goes; one refused (a
+  replaced version) records and sends nothing, and the words stay for the next
+  try.
 - A session whose turn was cut off without a turn end (a restart) shows the
   activity it had open until its next turn ends; the status line shows activity
   only while the session is working or waiting.

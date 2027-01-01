@@ -72,6 +72,7 @@ import {
   type ProfileLimit,
   type ProfileResets,
   type PromptComment,
+  type PromptDecides,
   PROVIDER_IDS,
   type QuietStatus,
   type Receipt,
@@ -610,6 +611,10 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     guessed: lenient(bool),
     answersApproval: trueOrAbsent,
     approvalSeq: optional(int()),
+    decides: optional(object<PromptDecides>({
+      mark: int({ min: 1 }),
+      verdict: oneOf(["approve", "revise"]),
+    })),
   },
   "feedback": {
     text: text(MAX_TEXT),

@@ -208,22 +208,22 @@ function besideCards(
   ) {
     return null;
   }
-  if (
-    marked && marked.byAgent && open(marked.seq) &&
-    marked.seq > (state.decidedSeq ?? 0) &&
-    (marked.label === "pitch" || marked.label === "plan")
-  ) {
-    return {
-      unread,
-      asks: true,
-      awaits: { kind: marked.label, mark: marked.seq },
-    };
-  }
+  // A pitch or plan waits on a decision from its card, and nothing else
+  // the user says decides it: it stands across their replies, as an Approve
+  // card does, until decided, dismissed or said done. Only a question the
+  // agent asked since comes first, as the newer thing it waits on.
+  const pitch = marked && marked.byAgent && marked.seq > state.doneSeq &&
+      marked.seq > (state.decidedSeq ?? 0) &&
+      (marked.label === "pitch" || marked.label === "plan")
+    ? { kind: marked.label as "pitch" | "plan", mark: marked.seq }
+    : null;
+  if (pitch && open(pitch.mark)) return { unread, asks: true, awaits: pitch };
   const question = words && !working && mayAsk &&
       (session.parentId === null || parentIdle) && open(words.seq)
     ? askingSentence(words.text)
     : null;
   if (question !== null) return { unread, asks: true, question };
+  if (pitch) return { unread, asks: true, awaits: pitch };
   return null;
 }
 

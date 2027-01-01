@@ -4,7 +4,7 @@ import { rig, settle } from "./bus-rig.ts";
 const asks = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
   r.host.listSessions().find((s) => s.id === id)!.asks;
 
-Deno.test("a child's marked pitch waits on the user, once, until they answer it", async () => {
+Deno.test("a child's marked pitch waits on the user, once, until they decide it", async () => {
   const r = await rig();
   const parent = await r.start();
   r.finish(parent, "Started a child.");
@@ -19,7 +19,19 @@ Deno.test("a child's marked pitch waits on the user, once, until they answer it"
   await settle();
   assertEquals(asks(r, child), true);
   assertEquals(asks(r, parent), false);
+  // Words alone do not decide it: it waits on its card still.
   await r.execute({ kind: "prompt", sessionId: child, text: "build it" });
+  await settle();
+  assertEquals(asks(r, child), true);
+  const mark = r.host.sessionOverview(child)!.marks.find((each) =>
+    each.label === "pitch"
+  )!;
+  await r.execute({
+    kind: "decide",
+    sessionId: child,
+    mark: mark.seq,
+    verdict: "approve",
+  });
   await settle();
   assertEquals(asks(r, child), false);
   await r.host.stop();

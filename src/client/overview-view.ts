@@ -70,7 +70,8 @@ import {
 } from "./overview-model.ts";
 import { streamableMarkdown } from "./stream-markdown.ts";
 import { keycap, tip } from "./keycaps.ts";
-import { steerBox } from "./decision-view.ts";
+import { approveWithDraft, steerBox } from "./decision-view.ts";
+import { markBox } from "./decisions-view.ts";
 import {
   attachButton,
   attachedList,
@@ -112,6 +113,12 @@ export interface OverviewContext {
   approve: (mark: OverviewMark) => void;
   /** Sends the user's words as a push back on the mark; true once sent. */
   pushBack: (
+    mark: OverviewMark,
+    text: string,
+    files: Attachment[],
+  ) => Promise<boolean>;
+  /** Approves the mark with the user's words as notes; true once sent. */
+  approveWith: (
     mark: OverviewMark,
     text: string,
     files: Attachment[],
@@ -676,6 +683,14 @@ function markCard(
   const draft = context.session.kind === "notes" && mark.label === DRAFT;
   const changed = draft && !stale && !dismissed && mark.previous !== null &&
     draftChanged(context.session.id, mark.seq);
+  // Its words go as notes with an Approve, or as a push back: the button
+  // pressed is the decision, and Approve never drops what is written.
+  const box = markBox(
+    mark,
+    context.replyFiles(`mark:${context.session.id}:${mark.seq}`),
+    (text, files) => context.pushBack(mark, text, files),
+    (text, files) => context.approveWith(mark, text, files),
+  );
   return html`
     <article
       class="ov-card mark ${draft
@@ -770,7 +785,8 @@ function markCard(
                   ? ", and start the sessions it lists"
                   : ""}${awaited ? " (y)" : ""}"
                 ?disabled="${context.busy(`decide:${mark.seq}`)}"
-                @click="${() => context.approve(mark)}"
+                @click="${(event: Event) =>
+                  approveWithDraft(event, box, () => context.approve(mark))}"
               >${proposing
                 ? `Approve and start ${
                   (mark.proposals ?? []).filter((each) => each.state === "held")
@@ -779,16 +795,7 @@ function markCard(
                 : "Approve"}${awaited ? keycap("answer-yes") : nothing}</button>
             `}
           </footer>
-          ${steerBox({
-            placeholder: "Push back: tell it what to change…",
-            send: "Push back",
-            title:
-              `Send, and record that you pushed back on this ${mark.label}`,
-            attach: context.replyFiles(
-              `mark:${context.session.id}:${mark.seq}`,
-            ),
-            run: (text, files) => context.pushBack(mark, text, files),
-          }, context.busy(`decide:${mark.seq}`))}
+          ${steerBox(box, context.busy(`decide:${mark.seq}`))}
         `
         : nothing}
     </article>

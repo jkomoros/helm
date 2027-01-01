@@ -2341,7 +2341,10 @@ export class HelmApp extends LitElement {
   /** The open session's answer bar button that carries a key, if live. */
   #barButton(key: "y" | "x"): HTMLButtonElement | null {
     return this.querySelector<HTMLButtonElement>(
-      `.pane.session .decision-card button[data-key="${key}"]:not([disabled])`,
+      // Not on a card whose box holds words: a key would approve without
+      // them, and Approve never drops what the user wrote.
+      `.pane.session .decision-card:not(.has-draft) ` +
+        `button[data-key="${key}"]:not([disabled])`,
     );
   }
 
@@ -8427,7 +8430,9 @@ export class HelmApp extends LitElement {
       setView: (sessionId, view) => this.#setView(sessionId, view),
       approve: (sessionId, mark) => this.#approve(sessionId, mark),
       pushBack: (sessionId, mark, text, files) =>
-        this.#pushBackWith(sessionId, mark, text, files),
+        this.#decideWith(sessionId, mark, "revise", text, files),
+      approveWith: (sessionId, mark, text, files) =>
+        this.#decideWith(sessionId, mark, "approve", text, files),
       answer: (act, decision, card, always) =>
         this.#answer(act, decision, card, always),
       panels: this.#panels,
@@ -8546,38 +8551,28 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * Pushes back on a mark with the user's words: they go to the agent, and
-   * once it has them the decision is recorded with them as its note.
+   * Decides on a mark with the user's words, from its card: Approve with
+   * notes, or Push back. One command, so helm writes the decision before
+   * the words reach the agent, and frames them as it; a version replaced
+   * meanwhile refuses it, and the words stay in the box.
    */
-  async #pushBackWith(
+  async #decideWith(
     sessionId: string,
     mark: OverviewMark,
+    verdict: "approve" | "revise",
     text: string,
     files: Attachment[] = [],
   ): Promise<boolean> {
-    const busy = `decide:${mark.seq}`;
-    // A push back is a decision on the card, not a question: no answer card.
+    // A decision on the card, not a question: no answer card.
     const receipt = await this.#command({
       kind: "prompt",
       sessionId,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       quick: true,
-    }, busy);
-    if (receipt.status !== "succeeded") return false;
-    await this.#command(
-      {
-        kind: "decide",
-        sessionId,
-        mark: mark.seq,
-        verdict: "revise",
-        ...(text ? { note: text } : {}),
-      },
-      busy,
-      undefined,
-      true,
-    );
-    return true;
+      decides: { mark: mark.seq, verdict },
+    }, `decide:${mark.seq}`);
+    return receipt.status === "succeeded";
   }
 
   /** Each repository's home, as the sidebar lists them. */
@@ -9682,7 +9677,9 @@ export class HelmApp extends LitElement {
       },
       approve: (mark) => this.#approve(id, mark),
       pushBack: (mark, text, files) =>
-        this.#pushBackWith(id, mark, text, files),
+        this.#decideWith(id, mark, "revise", text, files),
+      approveWith: (mark, text, files) =>
+        this.#decideWith(id, mark, "approve", text, files),
       replyFiles: (key) => this.#replyFiles(key),
       decisions: view === "overview"
         ? this.#passLock(

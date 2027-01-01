@@ -321,12 +321,21 @@ Deno.test("a proposal answered on its own card is not started again by the plan"
   await r.host.stop();
 });
 
-Deno.test("typing to the proposer instead brings the proposals' own cards back", async () => {
+Deno.test("typing to the proposer leaves the plan waiting; dismissing it brings the proposals' own cards back", async () => {
   const r = await proposeRig({ sandbox: false });
   const parent = await r.start();
-  const { children } = await planWith(r, parent, 1);
+  const { children, mark } = await planWith(r, parent, 1);
   assertEquals(r.session(children[0]).busVets, undefined);
+  // A reply does not decide the plan: it still lists them, on its card.
   await r.execute({ kind: "prompt", sessionId: parent, text: "hm, wait" });
+  await settle();
+  assertEquals(r.session(children[0]).busVets, undefined);
+  await r.execute({
+    kind: "dismiss-mark",
+    sessionId: parent,
+    mark: mark.seq,
+    dismissed: true,
+  });
   await settle();
   assertEquals(r.session(children[0]).busVets, 1);
   assertEquals(r.starts(children[0]), 0);

@@ -809,21 +809,25 @@ the user can override from a message's quiet "⋯" menu in the transcript, and
 alone marks what done means. A mark is a `helm.mark` event holding helm's copy
 of the message and who marked it, and Approve and Push back record a
 `helm.decided`, the user's alone. Approve also tells the agent, once per mark,
-in a note drawn as helm's words; Push back sends the user's own message. A mark
-the user decided on folds to one quiet line below the open ones ("pitch v1 · you
-pushed back · 2 turns ago ▸"), and ✕ on any mark dismisses it from the overview,
-with Undo for a few seconds: a `helm.mark.dismissed` record of the user's view,
-of which the agent is told nothing. A session that makes no mark shows its
-latest reply. A child the agent starts with `spawn_session`'s `reviews: "pitch"`
-reviews the draft that becomes the next pitch, or the current one; the card says
-who reviewed this version before and since it was marked, how each stands and
-what each reported, or that it is not reviewed since an earlier version. Under
-the pitch, **Assumptions** lists the judgement calls the agent noted with the
-bus tool `note_assumption`, one sentence each: the user locks one (✓, a record,
-and a note to the agent on helm's channel) or rejects one (✗, with a message of
-their own saying why), and an agent can neither settle one nor replace one the
-user locked (`src/host/assumptions.ts`). The host folds each session's share
-from its log (`src/host/overview.ts`) and looks landing up in git on demand
+in a note drawn as helm's words; words from the card's box go with the decision
+the user pressed (Approve with notes, or Push back), framed by helm as it, so no
+agent has to tell from the words alone whether it is approved. While a pitch or
+plan waits, helm says under every other message of the user's that it does not
+approve it. A mark the user decided on folds to one quiet line below the open
+ones ("pitch v1 · you pushed back · 2 turns ago ▸"), and ✕ on any mark dismisses
+it from the overview, with Undo for a few seconds: a `helm.mark.dismissed`
+record of the user's view, of which the agent is told nothing. A session that
+makes no mark shows its latest reply. A child the agent starts with
+`spawn_session`'s `reviews: "pitch"` reviews the draft that becomes the next
+pitch, or the current one; the card says who reviewed this version before and
+since it was marked, how each stands and what each reported, or that it is not
+reviewed since an earlier version. Under the pitch, **Assumptions** lists the
+judgement calls the agent noted with the bus tool `note_assumption`, one
+sentence each: the user locks one (✓, a record, and a note to the agent on
+helm's channel) or rejects one (✗, with a message of their own saying why), and
+an agent can neither settle one nor replace one the user locked
+(`src/host/assumptions.ts`). The host folds each session's share from its log
+(`src/host/overview.ts`) and looks landing up in git on demand
 (`src/host/landing.ts`). `docs/overview.md` has the design and what is not
 built.
 

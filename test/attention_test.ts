@@ -352,8 +352,20 @@ Deno.test("an action or a pitch it left open still asks while a message from ano
       ?.kind,
     "pitch",
   );
-  // The user's own answer clears it.
+  // A reply of the user's does not decide it: it still waits on its card.
   store.appendEvent("s", prompt);
+  assertEquals(
+    attentionOf(working, store.attention("s")).awaits?.kind,
+    "pitch",
+  );
+  // Unless the agent has since asked a question: the newer ask comes first.
+  store.appendEvent("s", words("Which colour, red or blue?"));
+  assertEquals(
+    attentionOf(idle, store.attention("s")).question,
+    "Which colour, red or blue?",
+  );
+  // A decision from its card clears it.
+  store.appendEvent("s", helmEvent("helm.decided", { verdict: "revise" }));
   assertEquals(attentionOf(working, store.attention("s")).asks, false);
 
   store.appendEvent(

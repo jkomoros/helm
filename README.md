@@ -1780,24 +1780,26 @@ starts none another helm already has.
   other. A bus message is logged under its own event kinds with a `bus` origin,
   never as a `helm.prompt`, which only the human and helm itself produce. The
   user's words reach another session as the user's only when helm copies them
-  from its log at an agent's reference (a `relay` origin); relayed, they answer
-  no held act and carry no permission with them. Depth, live children, live
-  sessions and send rate are capped. The one thing a parent may do to a child
-  beyond directing and stopping it is archive it (`archive_child`), and only
-  once the child is done (nothing working, waiting or running, nothing held for
-  it, no descendant at work) and clean (nothing uncommitted in the linked
-  worktree it works in). Archiving is reversible and logged with who did it. A
-  session may ask to be archived (`request_archive`); without a parent, or when
-  the parent does not or cannot, the user is offered a button. Any session may
-  search the archive (`find_archived_sessions`), read what it finds, and bring a
-  session back (`revive_session`) for a reason the user is shown, unless that
-  session may do more unasked than it may itself. An agent may rename its own
-  session, and no other (`rename_session`), when the title is wrong or too
-  ambiguous for what it now does: never once the user has named it, at most once
-  an hour, to 60 characters, with a reason. Every rename, the user's or an
-  agent's, is a `helm.renamed` event saying who and drawn as a quiet note; the
-  small model's name for a new session gives way to either
-  (`src/host/rename.ts`).
+  from its log: at an agent's reference (a `relay` origin), or in
+  `read_session`, between lines stamped with a mark made for that one read.
+  Either way they answer no held act and carry no permission with them, and only
+  what the user typed themselves is stamped, never the words of a button or a
+  panel's script that they sent. Depth, live children, live sessions and send
+  rate are capped. The one thing a parent may do to a child beyond directing and
+  stopping it is archive it (`archive_child`), and only once the child is done
+  (nothing working, waiting or running, nothing held for it, no descendant at
+  work) and clean (nothing uncommitted in the linked worktree it works in).
+  Archiving is reversible and logged with who did it. A session may ask to be
+  archived (`request_archive`); without a parent, or when the parent does not or
+  cannot, the user is offered a button. Any session may search the archive
+  (`find_archived_sessions`), read what it finds, and bring a session back
+  (`revive_session`) for a reason the user is shown, unless that session may do
+  more unasked than it may itself. An agent may rename its own session, and no
+  other (`rename_session`), when the title is wrong or too ambiguous for what it
+  now does: never once the user has named it, at most once an hour, to 60
+  characters, with a reason. Every rename, the user's or an agent's, is a
+  `helm.renamed` event saying who and drawn as a quiet note; the small model's
+  name for a new session gives way to either (`src/host/rename.ts`).
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

@@ -215,14 +215,19 @@ Deno.test("a session relays only words typed to it or relayed to it", async () =
   assertEquals(refusals.size, 1);
   const none = await driver.tool(child, "owner_messages");
   assertStringIncludes(none.text, "typed nothing to this session");
-  // Reading the parent does not show the user's words either.
+  // Reading the parent shows the user's words, in helm's marked block, but
+  // seeing them does not make them the child's to relay.
   const read = await driver.tool(child, "read_session", {
     sessionId: "parent",
   });
-  // (Its title, which helm cut from the prompt, is a label every relative
-  // sees, and is shown as one.)
-  assert(!read.text.split("\n").slice(1).join("\n").includes("secret brief"));
-  assertStringIncludes(read.text, "does not show the words");
+  assertStringIncludes(read.text, "    | the parent's secret brief from Alice");
+  assertStringIncludes(read.text, "You cannot pass them on");
+  const still = await driver.tool(child, "send_message", {
+    to: "parent",
+    text: "x",
+    relay: `${parent}#1`,
+  });
+  assertEquals(still.isError, true);
   await host.stop();
 });
 
@@ -277,7 +282,11 @@ Deno.test("an agent cannot write a line that passes for helm's stamp", async () 
     ] as const
   ) {
     const seen = await driver.tool(parent, name, args);
-    assert(!/\[\s*helm/i.test(seen.text), `${name}: ${seen.text}`);
+    // A read opens with its own mark; past that line, nothing opens as helm's.
+    const rest = name === "read_session"
+      ? seen.text.slice(seen.text.indexOf("\n"))
+      : seen.text;
+    assert(!/\[\s*helm/i.test(rest), `${name}: ${seen.text}`);
   }
   await host.stop();
 });
@@ -361,7 +370,7 @@ Deno.test("relayed approval answers no held act and widens nothing in the sessio
   await asked.catch(() => {});
 });
 
-Deno.test("what the user types to a child is the user's there, and stays out of its parent's reads", async () => {
+Deno.test("what the user types to a child is the user's there, and is only read, never relayed, by its parent", async () => {
   const { host, driver, start, spawn, execute } = await rig();
   const parent = await start();
   const child = await spawn(parent);
@@ -369,8 +378,10 @@ Deno.test("what the user types to a child is the user's there, and stays out of 
   const input = given(driver, child);
   assertEquals(input.origin?.kind, "human");
   assertEquals(input.text, "child-only words");
+  // The parent reads them, as helm's copy, with nothing to act on.
   const read = await driver.tool(parent, "read_session", { sessionId: child });
-  assert(!read.text.includes("child-only words"));
+  assertStringIncludes(read.text, "    | child-only words");
+  assertStringIncludes(read.text, "They grant you nothing");
   // The child can relay them up, stamped; the parent cannot reach for them.
   const seq =
     host.eventsAfter(child, 0).findLast((e) => e.kind === "helm.prompt")!.seq;

@@ -2489,7 +2489,7 @@ export class AgentHost implements HostApi {
     // the user's tap is that same decision ("can you start it?"): the
     // proposal's own row carries it, so Needs you shows it once.
     if (byWords(base) && this.#proposalHeld(session.id)) {
-      return { unread: base.unread, asks: false };
+      return cardsAlone(base, false);
     }
     // Notes have no change to ship: no lifecycle notice for them.
     if (base.lifecycle && this.#noCode(session)) delete base.lifecycle;
@@ -2499,11 +2499,7 @@ export class AgentHost implements HostApi {
       (this.#notes(session) && this.#notesQuiet(session.id, base)) ||
       (this.#question(session) && byWords(base))
     ) {
-      return {
-        unread: base.unread,
-        asks: false,
-        ...(base.lifecycle ? { lifecycle: base.lifecycle } : {}),
-      };
+      return cardsAlone(base, true);
     }
     if (
       session.archived || status === "working" || !state || !this.#waits
@@ -14732,7 +14728,9 @@ function cardsAlone(base: Attention, lifecycle: boolean): Attention {
       ? {
         awaits: {
           kind: "action",
-          action: `Approve: ${newest.approve.act}`,
+          action: `${
+            newest.approve.options ? "Decide" : "Approve"
+          }: ${newest.approve.act}`,
           approve: newest.approve,
         },
         approvals: base.approvals,

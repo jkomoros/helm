@@ -247,7 +247,14 @@ export function foldApprovals(
       : null;
   }
   if (record.kind !== "helm.waiting-on-user") return null;
-  if (native?.withdrawn) return cards.length ? [] : null;
+  if (native?.withdrawn) {
+    // One decision taken back by its id leaves the other cards standing.
+    if (typeof native.withdraws === "string") {
+      const kept = cards.filter((each) => each.approve.id !== native.withdraws);
+      return kept.length === cards.length ? null : kept;
+    }
+    return cards.length ? [] : null;
+  }
   const approve = native && isRecord(native.approve)
     ? (native.approve as unknown as ApprovalAsk)
     : undefined;
@@ -256,7 +263,11 @@ export function foldApprovals(
     return kept.length === cards.length ? null : kept;
   }
   return [
-    ...kept.filter((each) => each.approve.act !== approve!.act),
+    // A decision is the same card by its id, however it is now worded.
+    ...kept.filter((each) =>
+      each.approve.act !== approve!.act &&
+      (approve!.id === undefined || each.approve.id !== approve!.id)
+    ),
     { seq: record.seq, approve: approve! },
   ];
 }

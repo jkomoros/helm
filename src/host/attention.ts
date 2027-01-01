@@ -152,17 +152,52 @@ function attentionOfWords(
   }
   const newest = approvals.at(-1);
   if (newest) {
+    // A card may stand for days: a pitch, plan or question that came after
+    // it waits on the user beside it, not hidden behind it.
+    // A question counts only from a later turn than the newest card: the
+    // words that close the turn that raised a card are about that card.
+    const beside = besideCards(
+      session,
+      state,
+      parentIdle,
+      unread,
+      open,
+      state.lastPromptSeq > newest.seq,
+    );
+    if (beside) return { ...beside, approvals };
     return {
       unread,
       asks: true,
       awaits: {
         kind: "action",
-        action: `Approve: ${newest.approve.act}`,
+        action: `${
+          newest.approve.options ? "Decide" : "Approve"
+        }: ${newest.approve.act}`,
         approve: newest.approve,
       },
       approvals,
     };
   }
+  return besideCards(session, state, parentIdle, unread, open, true) ??
+    wordsAlone(state, unread, open, working);
+}
+
+/**
+ * What it waits on the user for that can stand beside its cards: a pitch
+ * or plan it marked, or the question its last words ended on. Null for
+ * neither.
+ */
+function besideCards(
+  session: Pick<StoredSession, "status" | "parentId">,
+  state: AttentionState,
+  parentIdle: boolean,
+  unread: boolean,
+  open: (seq: number) => boolean,
+  /** Whether its last words may ask: see the caller. */
+  mayAsk: boolean,
+): Attention | null {
+  const words = state.lastWords;
+  const working = session.status === "working";
   const marked = state.marked;
   // The user took it off their overview: done with it, as Mark as done is,
   // question and all.
@@ -171,7 +206,7 @@ function attentionOfWords(
   if (
     marked?.dismissed && marked.byAgent && marked.seq > (words?.seq ?? 0)
   ) {
-    return { unread, asks: false };
+    return null;
   }
   if (
     marked && marked.byAgent && open(marked.seq) &&
@@ -184,11 +219,28 @@ function attentionOfWords(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  const question = words && !working &&
+  const question = words && !working && mayAsk &&
       (session.parentId === null || parentIdle) && open(words.seq)
     ? askingSentence(words.text)
     : null;
   if (question !== null) return { unread, asks: true, question };
+  return null;
+}
+
+/** A go or a step helm guesses from its last words, with no card asked. */
+function wordsAlone(
+  state: AttentionState,
+  unread: boolean,
+  open: (seq: number) => boolean,
+  working: boolean,
+): Attention {
+  const words = state.lastWords;
+  const marked = state.marked;
+  if (
+    marked?.dismissed && marked.byAgent && marked.seq > (words?.seq ?? 0)
+  ) {
+    return { unread, asks: false };
+  }
   // Its last words say it waits on the user's go, and it did not call
   // `request_approval`: the go is the user's to give, parent or not.
   const go = words && !working && open(words.seq)

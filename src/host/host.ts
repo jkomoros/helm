@@ -95,6 +95,7 @@ import {
   modeWidth,
   narrowestOf,
   oneLine,
+  ownWords,
   type SpawnRequest,
   typedWords,
   wider,
@@ -245,15 +246,17 @@ import {
   panelTools,
 } from "./panel-tools.ts";
 import {
+  excerptMessages,
   MAX_SUGGESTIONS,
+  MESSAGES_PER_SESSION,
   parseSuggestions,
-  PROMPT_EXCERPT,
   SUGGEST_LOOKBACK,
   SUGGEST_MODEL,
   SUGGEST_SYSTEM,
   SUGGEST_TIMEOUT_MS,
   suggestDue,
   suggestPrompt,
+  withinBudget,
 } from "./template-suggest.ts";
 import {
   type TemplateChoices,
@@ -7332,6 +7335,36 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * What the human typed to a session themselves, oldest first, up to
+   * MESSAGES_PER_SESSION: no bus message, none of helm's own words, and no
+   * button's (an Approve card's act, a quick reply) unless they typed a note
+   * with it (`ownWords`).
+   */
+  #humanMessages(sessionId: string): string[] {
+    const said: string[] = [];
+    // Each few pages of prompts, so one session of many button presses
+    // cannot read its whole log.
+    let after = 0;
+    for (let page = 0; page < 4 && said.length < MESSAGES_PER_SESSION; page++) {
+      const events = this.#store.eventsOfKinds(
+        sessionId,
+        ["helm.prompt"],
+        after,
+        undefined,
+        50,
+      );
+      for (const event of events) {
+        const words = ownWords(event);
+        if (words?.trim()) said.push(words);
+        if (said.length >= MESSAGES_PER_SESSION) break;
+      }
+      if (events.length < 50) break;
+      after = events[events.length - 1].seq;
+    }
+    return said;
+  }
+
+  /**
    * Has an agent read the sessions the human started lately and propose
    * templates for patterns in them. One look at a time; it runs in the
    * background, and the page is told when it starts and ends.
@@ -7349,26 +7382,25 @@ export class AgentHost implements HostApi {
     };
     try {
       const choices = this.#templateChoices();
-      const sessions = this.#store.humanStarts(SUGGEST_LOOKBACK).map((
-        session,
-      ) => ({
-        createdAt: session.createdAt,
-        cwd: session.cwd,
-        repoRoot: session.repoRoot,
-        provider: session.provider,
-        profile: session.profile,
-        model: session.model,
-        mode: session.mode,
-        sandbox: session.sandbox,
-        instructions: session.instructions,
-        template: session.templateId
-          ? this.#store.template(session.templateId)?.name ?? null
-          : null,
-        prompt: (this.#store.firstPrompt(session.id) ?? "").slice(
-          0,
-          PROMPT_EXCERPT,
-        ),
-      }));
+      const sessions = withinBudget(
+        this.#store.humanStarts(SUGGEST_LOOKBACK).map((
+          session,
+        ) => ({
+          createdAt: session.createdAt,
+          cwd: session.cwd,
+          repoRoot: session.repoRoot,
+          provider: session.provider,
+          profile: session.profile,
+          model: session.model,
+          mode: session.mode,
+          sandbox: session.sandbox,
+          instructions: session.instructions,
+          template: session.templateId
+            ? this.#store.template(session.templateId)?.name ?? null
+            : null,
+          messages: excerptMessages(this.#humanMessages(session.id)),
+        })),
+      );
       const call = this.#callAgent({
         kind: "templates",
         model: SUGGEST_MODEL,

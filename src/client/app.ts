@@ -4403,7 +4403,7 @@ export class HelmApp extends LitElement {
       : "the session list";
     return `${showing}, ${innerWidth}×${innerHeight}${
       coarsePointer ? " touch" : ""
-    }`;
+    }${screenFacts()}`;
   }
 
   /**
@@ -10963,4 +10963,36 @@ function store(key: string, value: string): void {
 /** Who said a chip's words, in a word or two. */
 function chipWho(who: string | undefined): string {
   return !who || who === "agent" ? "agent" : who;
+}
+
+/**
+ * What a report about the page's fit needs beyond its size: the part of it
+ * that shows (short while a keyboard is up), the insets the phone keeps
+ * clear, and whether it runs from the Home Screen. Empty where all is plain.
+ */
+function screenFacts(): string {
+  const facts: string[] = [];
+  const view = globalThis.visualViewport;
+  if (view && Math.abs(view.height - innerHeight) > 1) {
+    facts.push(
+      `showing ${Math.round(view.height)} from ${Math.round(view.offsetTop)}`,
+    );
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;visibility:hidden;" +
+    "padding:env(safe-area-inset-top) env(safe-area-inset-right) " +
+    "env(safe-area-inset-bottom) env(safe-area-inset-left)";
+  document.body.append(probe);
+  const s = getComputedStyle(probe);
+  const insets = [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft]
+    .map((v) => Math.round(parseFloat(v) || 0));
+  probe.remove();
+  if (insets.some((v) => v)) facts.push(`insets ${insets.join(" ")}`);
+  if (matchMedia("(display-mode: standalone)").matches) {
+    facts.push("home screen");
+  }
+  if (document.documentElement.dataset.softKeyboard !== undefined) {
+    facts.push("keyboard up");
+  }
+  return facts.length ? `, ${facts.join(", ")}` : "";
 }

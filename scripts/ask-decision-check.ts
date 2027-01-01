@@ -133,7 +133,7 @@ const expect = (ok: boolean, what: string) => {
   console.log(`${ok ? "ok" : "FAIL"}: ${what}`);
   if (!ok) failures.push(what);
 };
-const DECISION = "Ledger: how should a closed account's text leave it?";
+const DECISION = "Archive: how should a closed account's text leave it?";
 const cardsText = `[...document.querySelectorAll(".decision-card")]
   .map((c) => c.textContent.replace(/\\s+/g, " ").trim())`;
 const cardWith = async (words: string): Promise<string> =>
@@ -165,26 +165,26 @@ const finish = (id: string, text: string) => {
 try {
   const id = await start(1, "Plan the account clean-up");
   const call = await claude.tool(id, "ask_decision", {
-    id: "ledger-cleanup",
+    id: "archive-cleanup",
     decision: DECISION,
     why: "The terms forbid keeping an account's text after it is closed, " +
-      "and the ledger holds most of it. It must be settled before launch.",
+      "and the archive holds most of it. It must be settled before launch.",
     options: [
       { label: "Cut rows out", means: "Fast; not forward compatible." },
       {
-        label: "Move text to a side store",
+        label: "Move text to a separate store",
         means: "6 to 8 days; touches another owner's engine.",
         recommended: true,
       },
       {
-        label: "Mark rows withdrawn",
+        label: "Hide rows",
         means: "2 days; the policy must say the text is kept.",
       },
     ],
-    more: "The ledger is 3.4 GB, of which 2.1 GB is message text.",
+    more: "The archive is 40 GB, of which 30 GB is message text.",
   });
   expect(!call.isError, `ask_decision is taken (${call.text})`);
-  finish(id, "The ledger decision is on its card.");
+  finish(id, "The archive decision is on its card.");
 
   // A question asked in prose, restated at the end of two later reports.
   const prose = await start(2, "Tidy the importer");
@@ -282,7 +282,7 @@ try {
     const card = [...document.querySelectorAll(".decision-card")]
       .find((c) => c.textContent.includes(${JSON.stringify(DECISION)}));
     const area = card.querySelector("textarea");
-    area.value = "What are the downsides of the side store?";
+    area.value = "What are the downsides of the separate store?";
     area.dispatchEvent(new Event("input", { bubbles: true }));
     [...card.querySelectorAll(".decision-reply button")]
       .find((b) => b.textContent.trim().startsWith("Send")).click();
@@ -297,7 +297,7 @@ try {
   finish(id, "Its downsides: it touches another owner's engine.");
   await sleep(600);
   expect(
-    (await cardWith(DECISION)).includes("Move text to a side store"),
+    (await cardWith(DECISION)).includes("Move text to a separate store"),
     "the card still stands after the discussion",
   );
 
@@ -307,17 +307,17 @@ try {
     .querySelectorAll("button").forEach((b) => {
       const label = [...b.childNodes].filter((n) => n.nodeType === 3)
         .map((n) => n.textContent).join("").trim();
-      if (label === "Move text to a side store") b.click();
+      if (label === "Move text to a separate store") b.click();
     })`);
   await sleep(1000);
   const told = claude.calls.find((c) => c.method === "prompt") as any;
   expect(
     told?.input.text.startsWith(
-      `Decided: ${DECISION} → Move text to a side store`,
+      `Decided: ${DECISION} → Move text to a separate store`,
     ) ?? false,
     `a choice gives the agent "Decided: … → <label>" (${told?.input.text})`,
   );
-  finish(id, "Building the side store.");
+  finish(id, "Building the separate store.");
   await sleep(600);
   expect(!(await cardWith(DECISION)), "the decided card is gone");
 } finally {

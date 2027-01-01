@@ -20,20 +20,20 @@ const prompts = (r: Rig, id: string) =>
     c.id === id && c.method === "prompt" ? [c.input.text] : []
   );
 
-const DECISION = "Ledger: how should a closed account's text leave it?";
+const DECISION = "Archive: how should a closed account's text leave it?";
 const BRIEF = {
-  id: "ledger-cleanup",
+  id: "archive-cleanup",
   decision: DECISION,
   why: "The terms forbid keeping an account's text after it is closed, " +
-    "and the ledger holds most of it. It must be settled before launch.",
+    "and the archive holds most of it. It must be settled before launch.",
   options: [
     { label: "Cut rows out", means: "Fast; not forward compatible." },
     {
-      label: "Move text to a side store",
+      label: "Move text to a separate store",
       means: "6 to 8 days; touches another owner's engine.",
       recommended: true,
     },
-    { label: "Mark rows withdrawn", means: "Policy must say text is kept." },
+    { label: "Hide rows", means: "Policy must say text is kept." },
   ],
 };
 
@@ -49,14 +49,14 @@ Deno.test("a decision is a card with its brief, in Needs you", async () => {
   const asked = await r.driver.tool(id, "ask_decision", BRIEF);
   assertEquals(asked.isError, false, asked.text);
   assertStringIncludes(asked.text, `Decided: ${DECISION} → <label>`);
-  r.finish(id, "The ledger decision is on its card.");
+  r.finish(id, "The archive decision is on its card.");
   await settle();
   const card = record(r, id).approvals![0].approve;
   assertEquals(card.act, DECISION);
   assertEquals(card.options!.map((each) => each.label), [
     "Cut rows out",
-    "Move text to a side store",
-    "Mark rows withdrawn",
+    "Move text to a separate store",
+    "Hide rows",
   ]);
   const need = r.host.needs().find((n) => n.sessionId === id)!;
   assertEquals(need.title, DECISION);
@@ -108,20 +108,20 @@ Deno.test("words to it are discussion: the card stands, and is amended by its id
   const r = await rig();
   const id = await r.start();
   await r.driver.tool(id, "ask_decision", BRIEF);
-  r.finish(id, "The ledger decision is on its card.");
+  r.finish(id, "The archive decision is on its card.");
   await settle();
   r.driver.calls = [];
   await r.execute({
     kind: "prompt",
     sessionId: id,
-    text: "What are the downsides of the side store?",
+    text: "What are the downsides of the separate store?",
   });
   assertStringIncludes(prompts(r, id).at(-1)!, "still");
   assertStringIncludes(prompts(r, id).at(-1)!, DECISION);
   // The agent answers, and amends the card: same id, one card, new brief.
   const amended = await r.driver.tool(id, "ask_decision", {
     ...BRIEF,
-    decision: "Ledger: move a closed account's text to a side store?",
+    decision: "Archive: move a closed account's text to a separate store?",
     options: [
       {
         label: "Yes, on two conditions",
@@ -158,12 +158,12 @@ Deno.test("a choice answers the card; a withdrawal takes it back", async () => {
   await settle();
   assertEquals(record(r, id).approvals!.length, 2);
   const ledger = record(r, id).approvals!.find((each) =>
-    each.approve.id === "ledger-cleanup"
+    each.approve.id === "archive-cleanup"
   )!;
   await r.execute({
     kind: "prompt",
     sessionId: id,
-    text: `Decided: ${DECISION} → Move text to a side store`,
+    text: `Decided: ${DECISION} → Move text to a separate store`,
     quick: true,
     answersApproval: true,
     approvalSeq: ledger.seq,
@@ -202,7 +202,7 @@ Deno.test("a pitch that comes after a standing card is not hidden by it", async 
   const r = await rig();
   const id = await r.start();
   await r.driver.tool(id, "ask_decision", BRIEF);
-  r.finish(id, "The ledger decision is on its card.");
+  r.finish(id, "The archive decision is on its card.");
   await settle();
   await r.execute({ kind: "prompt", sessionId: id, text: "And the rollout?" });
   r.finish(id, "Rollout: shall I start with a tenth of accounts?");
@@ -275,7 +275,7 @@ Deno.test("the ask gate leaves the question its own note got reworded", async ()
   assertEquals(prompts(r, id).length, 1);
   r.finish(
     id,
-    "Shall I move a closed account's text out of the ledger into a side " +
+    "Shall I move a closed account's text out of the archive into a side " +
       "store, starting once the current stack is through CI?",
   );
   await settle();
@@ -293,7 +293,7 @@ Deno.test("taking one decision back leaves what else it waits on", async () => {
   });
   assertEquals(step.isError, false, step.text);
   const back = await r.driver.tool(id, "ask_decision", {
-    id: "ledger-cleanup",
+    id: "archive-cleanup",
     withdraw: "Settled by the launch date.",
   });
   assertEquals(back.isError, false, back.text);
@@ -319,39 +319,39 @@ Deno.test("a prose ask carries the message that asked it, and how often it was a
   const id = await r.start();
   r.finish(
     id,
-    "Three ways to clean the ledger: cut rows, a side store, or mark " +
-      "rows withdrawn. The side store costs most and deletes most.\n\n" +
-      "Do you approve the side store for the ledger?",
+    "Three ways to clean the archive: cut rows, a separate store, or mark " +
+      "rows withdrawn. The separate store costs most and deletes most.\n\n" +
+      "Do you approve the separate store for the archive?",
   );
   await settle();
   const first = record(r, id).asked!;
   assertEquals(first.times, 1);
   assertEquals(first.first, undefined);
-  assertStringIncludes(first.text, "Three ways to clean the ledger");
+  assertStringIncludes(first.text, "Three ways to clean the archive");
   // Later reports restate it: one ask, traced to where it was laid out.
   for (const news of ["Tests pass.", "Nothing new."]) {
     r.finish(
       id,
-      `${news}\n\nStill open: do you approve the side store for the ledger?`,
+      `${news}\n\nStill open: do you approve the separate store for the archive?`,
     );
     await settle();
   }
   const asked = record(r, id).asked!;
   assertEquals(asked.times, 3);
   assertStringIncludes(asked.text, "Nothing new.");
-  assertStringIncludes(asked.first!.text, "Three ways to clean the ledger");
+  assertStringIncludes(asked.first!.text, "Three ways to clean the archive");
   assert(asked.first!.seq < asked.seq);
   await r.host.stop();
 });
 
 Deno.test("askKey, decisionOptions and leansOn", () => {
   assertEquals(
-    askKey("Still open: do you **approve** the side store?"),
-    askKey("Do you approve the side store?"),
+    askKey("Still open: do you **approve** the separate store?"),
+    askKey("Do you approve the separate store?"),
   );
   assert(askKey("Shall I merge it?") !== askKey("Shall I deploy it?"));
   assertEquals(typeof decisionOptions([]), "string");
   assertEquals(typeof decisionOptions(BRIEF.options), "object");
   assertEquals(leansOn("Go with option 2 as described"), "option 2");
-  assertEquals(leansOn("Move the text to a side store"), null);
+  assertEquals(leansOn("Move the text to a separate store"), null);
 });

@@ -2100,7 +2100,7 @@ export class Bus {
           id: {
             type: "string",
             description: "Your short name for this decision, in kebab " +
-              'case ("ledger-cleanup"): asked again, the same id replaces ' +
+              'case ("archive-cleanup"): asked again, the same id replaces ' +
               "its card.",
           },
           decision: {

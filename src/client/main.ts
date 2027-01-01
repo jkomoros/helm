@@ -59,13 +59,18 @@ if (viewport) {
       }
     });
   };
+  // The keyboard is up only while a field has the focus: a viewport still
+  // short once nothing has it is a stale report (iOS can leave one after
+  // the screen changes shape, a foldable opening out mid-typing), not a
+  // keyboard, and following it would leave the foot of the screen empty.
+  const typing = () => typingField(document.activeElement);
   const follow = () => {
     const keyboard = document.documentElement.clientHeight - viewport.height;
     // A locked phone's page is hidden, and its viewport may say anything
     // (resume.ts): no keyboard is up then, so CSS alone sizes the page.
     if (
       document.visibilityState === "hidden" || viewport.height <= 0 ||
-      Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120
+      Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120 || !typing()
     ) {
       root.removeProperty("--app-top");
       root.removeProperty("--app-height");
@@ -77,21 +82,68 @@ if (viewport) {
     root.setProperty("--app-height", `${viewport.height}px`);
     showField();
   };
-  // And once more after the screen settles: iOS may report the new size a
-  // beat after the event.
-  const settle = () => {
-    follow();
-    setTimeout(follow, 400);
+  // At most once a frame, however many events a change brings.
+  let queued = false;
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      follow();
+    });
   };
-  viewport.addEventListener("resize", follow);
-  viewport.addEventListener("scroll", follow);
+  // A message box sized to its text at one width is the wrong height at
+  // another: a line that wrapped four times on a folded screen fits on one
+  // opened out. So when the width changes, each is measured again.
+  let width = globalThis.innerWidth;
+  const refit = () => {
+    if (globalThis.innerWidth === width) return;
+    width = globalThis.innerWidth;
+    requestAnimationFrame(() => {
+      for (
+        const box of document.querySelectorAll<HTMLTextAreaElement>(
+          ".pane.session > .composer textarea",
+        )
+      ) autosize(box, composerMax());
+    });
+  };
+  // And again as the screen settles: iOS may report the new size a beat, or
+  // a second, after the event, and may send no event for it at all.
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  const settle = () => {
+    schedule();
+    refit();
+    for (const timer of timers) clearTimeout(timer);
+    timers = [100, 400, 1000].map((ms) =>
+      setTimeout(() => {
+        follow();
+        refit();
+      }, ms)
+    );
+  };
+  viewport.addEventListener("resize", schedule);
+  viewport.addEventListener("scroll", schedule);
   globalThis.addEventListener("resize", settle);
   globalThis.addEventListener("orientationchange", settle);
+  // The keyboard comes with a field's focus and goes with it.
+  document.addEventListener("focusin", settle);
+  document.addEventListener("focusout", settle);
   // Back from a locked screen, or the back-forward cache: no resize may
   // come, so measure again.
   onResume(settle);
   follow();
   undoFieldZoom(viewport);
+}
+
+/** A field that raises the keyboard (or a panel's frame, which may hold one). */
+function typingField(el: Element | null): boolean {
+  return el instanceof HTMLIFrameElement || el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLInputElement &&
+      !/^(checkbox|radio|range|color|file|button|submit|reset|image)$/.test(
+        el.type,
+      )) ||
+    (el instanceof HTMLElement && el.isContentEditable);
 }
 
 /**
@@ -109,14 +161,7 @@ function undoFieldZoom(viewport: VisualViewport): void {
     'meta[name="viewport"]',
   );
   if (!meta) return;
-  const typing = (el: Element | null) =>
-    el instanceof HTMLIFrameElement || el instanceof HTMLTextAreaElement ||
-    el instanceof HTMLSelectElement ||
-    (el instanceof HTMLInputElement &&
-      !/^(checkbox|radio|range|color|file|button|submit|reset|image)$/.test(
-        el.type,
-      )) ||
-    (el instanceof HTMLElement && el.isContentEditable);
+  const typing = typingField;
   // The scale before a field took focus, while one has it.
   let before: number | undefined;
   document.addEventListener("focusin", (event) => {

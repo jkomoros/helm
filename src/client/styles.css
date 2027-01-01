@@ -10952,7 +10952,9 @@ helm-quick-pass-strip[hidden] {
   align-items: center;
   gap: 4px 10px;
   margin: 0 -12px 10px;
-  padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+  /* Clear of the status bar where the page is drawn under it: the inset
+     itself, not the inset and a gap more. */
+  padding: max(6px, env(safe-area-inset-top)) 12px 6px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }

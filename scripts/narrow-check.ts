@@ -518,6 +518,88 @@ for (const [width, height, inset = 0] of viewports) {
     }
   }
 }
+// A foldable opened out, and folded again, with the message box focused and
+// not: the page fills the new screen to its foot (no band left empty below,
+// a height from the folded screen, or from a keyboard that has gone, kept),
+// the session above the composer gets the room, and the box is as tall as
+// its text at the new width (not as it wrapped on the folded screen).
+{
+  const fits = `(() => {
+    const app = document.querySelector("helm-app").getBoundingClientRect();
+    const box = document.querySelector(".pane.session > .composer textarea");
+    const body = document.querySelector(".pane.session > .session-body");
+    const drawn = box.offsetHeight;
+    const saved = box.style.height;
+    box.style.height = "auto";
+    const fit = box.scrollHeight + box.offsetHeight - box.clientHeight;
+    box.style.height = saved;
+    return { top: Math.round(app.top), bottom: Math.round(app.bottom),
+      inner: innerHeight, box: drawn, fit: Math.min(fit, 240),
+      body: Math.round(body?.getBoundingClientRect().height ?? 0),
+      focused: document.activeElement === box };
+  })()`;
+  const size = (width: number, height: number) =>
+    call("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+  await call("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 0, left: 0, bottom: 0, right: 0 },
+  });
+  await size(382, 678);
+  await call("Page.navigate", { url: `${base}/#key=${key}` });
+  await sleep(1500);
+  await evaluate(`location.hash = "#/s/${pitched}"`);
+  await sleep(900);
+  const text = "I want to use points and scoring precisely the same as " +
+    "the original game. I approve your theme, and the board as drawn.";
+  for (const focused of [true, false]) {
+    await size(382, 678);
+    await sleep(600);
+    await evaluate(`(() => {
+      const box = document.querySelector(".pane.session > .composer textarea");
+      box.focus();
+      box.value = ${JSON.stringify(text)};
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      ${focused ? "" : "box.blur();"}
+    })()`);
+    await sleep(300);
+    // What iOS can leave behind on a fold: the page sized to a keyboard
+    // that is no longer there.
+    await evaluate(`(() => {
+      const root = document.documentElement;
+      root.style.setProperty("--app-top", "0px");
+      root.style.setProperty("--app-height", "300px");
+    })()`);
+    for (const [width, height] of [[669, 869], [382, 678], [669, 869]]) {
+      await size(width, height);
+      await sleep(1300);
+      const m = await evaluate(fits);
+      const tag = `unfold ${
+        focused ? "focused" : "unfocused"
+      } ${width}x${height}`;
+      const wrong: string[] = [];
+      if (m.top !== 0 || m.bottom !== m.inner) {
+        wrong.push(`page ${m.top}..${m.bottom} of ${m.inner}`);
+      }
+      if (Math.abs(m.box - m.fit) > 2) {
+        wrong.push(`message box ${m.box}px for ${m.fit}px of text`);
+      }
+      if (m.body < m.inner * 0.3) {
+        wrong.push(`session ${m.body}px of ${m.inner}`);
+      }
+      if (m.focused !== focused) wrong.push("the box lost its focus");
+      console.log(`${tag}: ${wrong.length ? "" : "ok"}`);
+      for (const w of wrong) {
+        console.log(`  FAIL ${w}`);
+        failures.push(`${tag}: ${w}`);
+      }
+    }
+  }
+}
+
 // The desktop, for a look by eye: nothing is checked there.
 if (shots) {
   await touch(false);

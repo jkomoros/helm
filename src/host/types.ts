@@ -1419,6 +1419,14 @@ export interface SessionRecord extends StoredSession {
   /** What else than a question it waits on; left out for a question. */
   awaits?: Awaits;
   /**
+   * The seq of the user's newest message, when they wrote to it since its
+   * agent's newest settled turn end and it has not errored: the ball is in
+   * its agent's court. What it asked before that message, all but its
+   * standing Approve cards, then counts in no Needs you (`asksOfYou`,
+   * src/shared/attention.ts). Left out when not.
+   */
+  answering?: number;
+  /**
    * Its standing Approve cards (`request_approval`), oldest first, each
    * with its own Approve; left out when none. `awaits` names the newest
    * when nothing else waits on the user.

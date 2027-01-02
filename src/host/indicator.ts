@@ -21,7 +21,12 @@
  * Fields a program does not know it ignores, so the picture can grow.
  */
 
-import { lifecycleNeedsYou, quiet, waitingCount } from "../shared/attention.ts";
+import {
+  asksOfYou,
+  lifecycleNeedsYou,
+  quiet,
+  waitingCount,
+} from "../shared/attention.ts";
 import { redWaiting } from "../shared/red-ci.ts";
 import { foldedAsks } from "./folded-asks.ts";
 import type { UpdateStatus } from "../shared/update.ts";
@@ -182,9 +187,12 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
   // counted there, once (folded-asks.ts), and an unclaimed red main counts.
   // The page's own filters (the grace after a turn, a quick pass) and its
   // demo zero are left to the program: `quiet.demo` says when to hush.
-  const folds = foldedAsks(live);
+  // What waits on the agent's answer to the user's newer message is not
+  // theirs yet (`asksOfYou`).
+  const asking = live.map(asksOfYou);
+  const folds = foldedAsks(asking);
   const byId = new Set(live.map((s) => s.id));
-  const unfolded = live.map((s) =>
+  const unfolded = asking.map((s) =>
     folds.has(s.id) && byId.has(folds.get(s.id)!) ? { ...s, asks: false } : s
   );
   const counted = unfolded.filter((s) => !quiet(s));

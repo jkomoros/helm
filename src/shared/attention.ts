@@ -29,6 +29,70 @@ export function lifecycleNeedsYou(
   return notice?.failed === true;
 }
 
+/** What of a session's asks `asksOfYou` reads. */
+export interface Asking {
+  asks: boolean;
+  answering?: number;
+  approvals?: readonly {
+    seq: number;
+    approve: { act: string; options?: unknown };
+  }[];
+  awaits?: { kind: string; mark?: number; approve?: { act: string } };
+}
+
+/**
+ * A session's asks as Needs you counts them. While the ball is in its
+ * agent's court (`answering`: the user wrote to it since its newest
+ * settled turn end), a pitch or plan or a decision card it asked before
+ * that message waits on the answer, not on the user: it does not count,
+ * in Needs you, the tab's count, the dashboard or the indicator. Its page
+ * still shows it, fully answerable. Once its next turn ends, what still
+ * stands counts again, amended or not. What it asks after their message
+ * (a new card, a step outside helm) counts at once; a question its words
+ * end on is always after it, as any prompt answers an older one.
+ *
+ * A standing Approve card still counts: a go on an act may be what the
+ * agent waits on to answer, and a message about something else leaves it
+ * standing. So do held acts (an AskUserQuestion holds the very turn that
+ * would answer), usage credits, messages held for the user's yes and a
+ * broken CI: `waitsOnYou` counts those apart from `asks`.
+ */
+export function asksOfYou<S extends Asking>(session: S): S {
+  const since = session.answering;
+  if (since === undefined || !session.asks) return session;
+  const approvals = (session.approvals ?? []).filter((each) =>
+    !each.approve.options || each.seq > since
+  );
+  const awaits = session.awaits;
+  const mark = awaits?.kind === "pitch" || awaits?.kind === "plan"
+    ? awaits.mark ?? 0
+    : null;
+  // What its newest ask is, beside the cards: a pitch or plan from before
+  // the user's message waits on the answer; anything else is newer.
+  // Its newest card stands for it when nothing else does.
+  const newestCard = session.approvals?.at(-1);
+  const card = !!newestCard && awaits?.kind === "action" &&
+    awaits.approve?.act === newestCard.approve.act;
+  const beside = mark === null ? !card : mark > since;
+  if (beside && approvals.length === (session.approvals?.length ?? 0)) {
+    return session;
+  }
+  if (beside) return { ...session, approvals };
+  const newest = approvals.at(-1);
+  if (!newest) return { ...session, asks: false, approvals };
+  return {
+    ...session,
+    approvals,
+    awaits: {
+      kind: "action",
+      action: `${
+        newest.approve.options ? "Decide" : "Approve"
+      }: ${newest.approve.act}`,
+      approve: newest.approve,
+    },
+  };
+}
+
 /**
  * Whether a session waits on the human: a held act, usage credits, a
  * message held for their yes, a question its turn ended on, or a change
@@ -43,12 +107,13 @@ export function waitsOnYou(
       SessionRecord,
       "archived" | "asks" | "overage" | "busVets" | "burn" | "lifecycle"
     >
+    & Partial<Pick<SessionRecord, "answering" | "approvals">>
     & { parked?: boolean; wait?: { user: boolean } },
   /** How many of its acts are held. */
   held: number,
 ): boolean {
   if (session.archived || quiet(session)) return false;
-  return held > 0 || session.overage === "held" || session.asks ||
+  return held > 0 || session.overage === "held" || asksOfYou(session).asks ||
     (session.busVets ?? 0) > 0 || session.burn !== undefined ||
     lifecycleNeedsYou(session.lifecycle);
 }
@@ -65,16 +130,18 @@ export function waitingCount(
       parked?: boolean;
       wait?: { user: boolean };
       lifecycle?: { failed: boolean };
-      approvals?: readonly unknown[];
-      awaits?: { kind: string; approve?: unknown };
+      answering?: number;
+      approvals?: Asking["approvals"];
+      awaits?: Asking["awaits"];
     }
   >,
   /** How many of a session's acts are held. */
   heldOf: (id: string) => number,
 ): number {
   let count = 0;
-  for (const session of sessions) {
-    if (session.archived || quiet(session)) continue;
+  for (const each of sessions) {
+    if (each.archived || quiet(each)) continue;
+    const session = asksOfYou(each);
     // A change that shipped is good news, not a count; a CI failure is one.
     // Each standing Approve card counts: one answered leaves the others.
     count += heldOf(session.id) + (session.asks ? asksCount(session) : 0) +

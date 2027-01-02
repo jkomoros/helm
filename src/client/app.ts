@@ -380,6 +380,7 @@ import {
 } from "./intentions.ts";
 import {
   asksLabel,
+  asksOfYou,
   quiet,
   rowTone,
   TONE_LABEL,
@@ -1708,7 +1709,7 @@ export class HelmApp extends LitElement {
   /** Says in the tab what the page is on, and how much waits on the human. */
   #showTab(): void {
     // Mid-demo the tab shows no count to the room.
-    const folds = foldedAsks(this.#sessions.values());
+    const folds = foldedAsks([...this.#sessions.values()].map(asksOfYou));
     const held = this.#quiet.demo ? 0 : waitingCount(
       [...this.#sessions.values()].filter((session) =>
         this.#grace.settled(session.id) &&
@@ -5149,7 +5150,7 @@ export class HelmApp extends LitElement {
     );
     // An ancestor's ask passed on from a pitch or plan below is listed as
     // that one, once (folded-asks.ts).
-    const folds = foldedAsks(sessions);
+    const folds = foldedAsks(sessions.map(asksOfYou));
     const alsoAsked = new Map<string, SessionRecord[]>();
     // A session another one spawned is listed under it, for as long as both
     // are in view: an archived one goes with the archived. One still live
@@ -5291,9 +5292,8 @@ export class HelmApp extends LitElement {
         : [];
       // An archived session waits on no one, whatever it still holds.
       const liveOf = (each: SessionRecord) =>
-        each.archived
-          ? null
-          : this.#needs(each) || each.status === "waiting" || each.asks
+        each.archived ? null : this.#needs(each) || each.status === "waiting" ||
+            asksOfYou(each).asks
           ? "needs-you"
           : each.status === "working"
           ? "working"
@@ -8158,7 +8158,8 @@ export class HelmApp extends LitElement {
   #toneOf(session: SessionRecord) {
     const needs = this.#needs(session);
     return rowTone(
-      session,
+      // What waits on its agent's answer to the user is not amber.
+      asksOfYou(session),
       // Good news (a change landed) is a muted line, not amber.
       needs !== null && needs.lifecycle !== "done",
       this.#looking(session),

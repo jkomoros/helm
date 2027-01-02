@@ -8,7 +8,7 @@
  * `/api/v1/needs`, and future Weaver suggestion cards read the same model.
  */
 
-import { lifecycleNeedsYou, quiet } from "../shared/attention.ts";
+import { asksOfYou, lifecycleNeedsYou, quiet } from "../shared/attention.ts";
 import { foldedAsks } from "./folded-asks.ts";
 import { isStandingAsk } from "./folds.ts";
 import {
@@ -66,7 +66,10 @@ export function needsFor(
   openVets?: (sessionId: string) => OpenBusVet[],
   openPanel?: (panelId: string) => OpenPanel | undefined,
 ): NeedItem[] {
-  const live = sessions.filter((s) => !s.archived && s.role !== "claims");
+  // What waits on the agent's answer to the user's newer message is not
+  // theirs yet (`asksOfYou`).
+  const live = sessions.filter((s) => !s.archived && s.role !== "claims")
+    .map(asksOfYou);
   const byId = new Map(live.map((s) => [s.id, s]));
   const folds = foldedAsks(live);
   // Reverse map: descendant id -> ancestors whose ask folded into it.

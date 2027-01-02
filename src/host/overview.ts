@@ -12,6 +12,7 @@
  */
 
 import { isNetworkError, networkErrorText } from "./network-stop.ts";
+import { parseLimitStop, turnErrorText } from "./limit-stop.ts";
 import { basename } from "node:path";
 import { ANSWER_ACK_KIND, type AnswerAck } from "./answer-ack.ts";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
@@ -295,6 +296,14 @@ export class OverviewFold {
   /** The newest prompt the user typed to it. */
   lastTyped = 0;
   /**
+   * Its newest turn end that settled what came before it: not one that ran
+   * no turn, nor one a lost connection or the usage limit cut off, as helm
+   * resumes those and the resumed turn is the one that answers. While the
+   * user's newest message is after it, the ball is in its agent's court
+   * (`answering`).
+   */
+  lastSettled = 0;
+  /**
    * The user's messages whose answers they have not acknowledged, oldest
    * first: each with the turn end that answered it (0 until one has). Two
    * sent within one turn share its end, and so one answer.
@@ -307,6 +316,15 @@ export class OverviewFold {
    */
   answered: { end: number; typed: number[] }[] = [];
   report: Logged<BusSent> | null = null;
+
+  /**
+   * The user's newest message came after its newest settled turn end: its
+   * agent has not yet ended a turn that answers it, working, queued or
+   * held. What it asked before waits on its answer, not on the user.
+   */
+  answering(): boolean {
+    return this.lastTyped > this.lastSettled;
+  }
   /**
    * The children it started to review a label of its marks, in the order
    * it started them: the spawn's seq places each among the label's marks.
@@ -457,6 +475,10 @@ export class OverviewFold {
       const cut = isNetworkError(
         networkErrorText(event.kind, event.native) ?? "",
       );
+      const limited = !cut &&
+        parseLimitStop(turnErrorText(event.kind, event.native) ?? "", 0) !==
+          null;
+      if (!empty && !cut && !limited) this.lastSettled = event.seq;
       if (!empty && !cut && this.asked.some((each) => each.end === 0)) {
         const ok = event.kind === "result";
         if (ok) {

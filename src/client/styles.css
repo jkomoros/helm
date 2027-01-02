@@ -3403,6 +3403,173 @@ details.bus[open] .bus-who {
   }
 }
 
+/*
+ * Several questions as pages (question-pages-view.ts): one a page, its
+ * options a row each in full, "2 of 3", Back and Next, a summary last.
+ */
+.qpages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+  outline: none;
+}
+
+.qpages-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qpages-dot {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.qpages-dot.answered,
+.qpages-dot.asking {
+  background: var(--muted);
+}
+
+.qpages-dot.current {
+  border-color: var(--text);
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.qpages-count {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.qpage {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.qpage-question {
+  padding: 0;
+  font-weight: 650;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.qpage-detail {
+  margin: 2px 0 6px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.qpage-detail p {
+  margin: 4px 0;
+}
+
+.qpage-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.qpage-choice {
+  padding: 9px 12px;
+}
+
+.qpage-choice .choice-label {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.qpage-key {
+  min-width: 1.4em;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.qpage-other {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.qpage .ask {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+
+.qpages-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qpages-nav .qpages-send {
+  margin-left: auto;
+}
+
+.qpages-answers {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.qpages-answers li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+  padding: 4px 0;
+}
+
+.qpages-asked {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.qpages-answer {
+  grid-column: 1;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.qpages-answers li.open .qpages-answer {
+  font-weight: 400;
+  font-style: italic;
+  color: var(--muted);
+}
+
+.qpages-answers li button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+@media (max-width: 560px) {
+  .qpages-nav button.large {
+    flex: 1;
+    min-height: 44px;
+  }
+  .qpage-choice {
+    padding: 12px;
+  }
+  .qpage-key {
+    display: none;
+  }
+}
+
 .decision-reply {
   display: flex;
   flex-wrap: wrap;
@@ -4003,38 +4170,6 @@ details.bus[open] .bus-who {
 
 .ov-panels .held {
   margin: 8px 0;
-}
-
-/* Several questions: one shown at a time, tabs to go between them. */
-.question-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 6px 0 2px;
-}
-
-.held .question-tab {
-  color: var(--muted);
-}
-
-.held .question-tab.current {
-  color: var(--text);
-}
-
-.question-tab.answered .question-mark {
-  color: var(--accent);
-}
-
-.question-tab.asking .question-mark {
-  color: var(--waiting);
-  font-weight: 700;
-}
-
-.question-nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
 }
 
 .question-summary {

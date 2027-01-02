@@ -1126,6 +1126,11 @@ So whatever you ask must carry its own context:
   cards stand through your later turns until the user answers them, so
   never ask one again in a later report ("Still open: ..."): amend the
   card if the decision changed, take it back if it is moot.
+- Several separate decisions are several cards: one ask_decision each
+  (helm shows them to the user as pages, answered in one go), or one
+  AskUserQuestion with a question each. Never one question with the
+  decisions as its options ("Which of these three do you want?"): the
+  user would read them as a choice of one.
 - Something richer is a panel or a marked pitch or plan. show_panel
   waits within your turn, for an answer expected now; where it may take
   days, open_panel, then park_until on its "panel-sent", and end your
@@ -2102,7 +2107,10 @@ export class Bus {
           "replaces the card. It stands through later turns until they " +
           "choose, so never ask it again in a later report. If it is moot, " +
           "or you settled it yourself, take it back with withdraw. For a " +
-          "go on one act (merge, push, send) use request_approval. It does " +
+          "go on one act (merge, push, send) use request_approval. Several " +
+          "separate decisions are one call each, never one decision with " +
+          "the others as its options: helm shows them together as pages, " +
+          "and the user answers them in one go. It does " +
           "not block: call it, then end your turn or carry on with what " +
           "does not depend on it.",
         {

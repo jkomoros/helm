@@ -242,8 +242,17 @@ export function foldApprovals(
   if (record.kind === "helm.prompt") {
     const answers = native?.answers;
     if (typeof answers !== "number") return null;
-    return cards.some((each) => each.seq === answers)
-      ? cards.filter((each) => each.seq !== answers)
+    // A paged card of several decisions answers them all at once.
+    const all = new Set([
+      answers,
+      ...(Array.isArray(native?.answersAlso)
+        ? native.answersAlso.filter((seq): seq is number =>
+          typeof seq === "number"
+        )
+        : []),
+    ]);
+    return cards.some((each) => all.has(each.seq))
+      ? cards.filter((each) => !all.has(each.seq))
       : null;
   }
   if (record.kind !== "helm.waiting-on-user") return null;

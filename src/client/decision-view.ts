@@ -68,6 +68,11 @@ export interface Decision {
   /** The context is background, all of it behind "more". */
   contextBehind?: boolean;
   answers: DecisionAnswer[];
+  /**
+   * Drawn in place of the answers: several questions as pages
+   * (`question-pages-view.ts`), which answer themselves.
+   */
+  body?: unknown;
   /** Adds "Something else…", which focuses the box. */
   other?: boolean;
   /** Left out where words could not reach it yet (a session not started). */
@@ -293,6 +298,7 @@ export function decisionCard(
           `
           : nothing}
         ${contextPart(decision, ui)}
+        ${decision.body ?? nothing}
         ${decision.answers.length > 0 || decision.other
           ? html`
             <div class="decision-answers ${decision.answers.some((each) =>

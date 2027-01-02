@@ -611,6 +611,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     guessed: lenient(bool),
     answersApproval: trueOrAbsent,
     approvalSeq: optional(int()),
+    approvalSeqs: optional(list(int(), 8)),
     decides: optional(object<PromptDecides>({
       mark: int({ min: 1 }),
       verdict: oneOf(["approve", "revise"]),

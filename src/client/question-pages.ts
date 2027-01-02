@@ -64,13 +64,13 @@ export function pageStep(saved: unknown, pages: number): number {
   return Math.min(Math.max(step, 0), pages);
 }
 
-/** "Send", or "Send 2 of 3" while some are left. */
+/** "Send answers", or "Send 2 of 3" while some are left. */
 export function sendLabel(
   answers: readonly (PageAnswer | undefined)[],
 ): string {
   const done = answers.filter((each) => pageState(each) !== "open").length;
   return done === answers.length || done === 0
-    ? "Send"
+    ? "Send answers"
     : `Send ${done} of ${answers.length}`;
 }
 

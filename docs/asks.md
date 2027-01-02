@@ -78,11 +78,48 @@ itself knows (`SessionRecord.asked`):
   since when, with the message that first asked it (where it was laid out) as
   the context.
 
+## Several at once: pages
+
+Several things asked at once were hard to see and answer. A prose list of
+separate decisions, each with its own recommendation, became a row of buttons
+that read as one choice among them, so answering one seemed to reject the
+others. And each decision card answered alone sent a message of its own, which a
+quick pass counted as the session's one answer.
+
+So several questions standing at once share one paged panel
+(`question-pages.ts`, drawn by `question-pages-view.ts`): one question a page,
+its options in full with what each means and the recommended one marked, a line
+for the user's own words, "2 of 3", Back and Next, and a last page that sums up
+every answer with Edit. One Send. Keys act only inside the panel: 1 to 9 pick,
+the arrows go back and on, Enter on an option or the words line goes on. On a
+phone a swipe goes back or on, and the buttons are full width.
+
+- **The questions of one AskUserQuestion**: its card's own Send answers them, as
+  before; one left is "Not answered".
+- **Two or more standing decision cards of one session**: one card of pages. A
+  tap picks; Send gives the agent one message, "Decided: <decision> → <label>"
+  for each one picked, and the user's words on a page as discussion of that
+  decision. The prompt names every card it answers (`approvalSeq` and
+  `approvalSeqs`; the event's `answers` and `answersAlso`), so all are taken
+  down at once, and a decision left open stands. Approve cards are never
+  grouped: each keeps its own tap.
+- **A prose ask that lists separate decisions** (`readQuestion`'s `decisions`:
+  at least two items, and at least half, carry a recommendation of their own): a
+  Yes and No page each, sent as one message with the question quoted, "1.
+  <decision>: Yes". The ask gate, which fires on this shape, asks the agent for
+  an `ask_decision` card each instead, so the pages are mostly the fallback (the
+  gate off, a child, or an agent that did not listen).
+
+Agents are told that several separate decisions are several cards, or one
+AskUserQuestion with several questions, never one question with the decisions as
+its options.
+
 ## Where
 
 `#askDecision` and the guidance in `src/host/bus.ts`; the cards fold in
 `src/host/folds.ts` and `src/host/attention.ts`; the gate and `#asked` in
 `src/host/host.ts`; the cards in `src/client/decisions-view.ts`
-(`choiceDecision`, `questionDecision`). `test/ask_decision_test.ts`;
-`scripts/ask-decision-check.ts` drives the page in headless Chrome on a
-throwaway helm.
+(`choiceDecision`, `questionDecision`). `test/ask_decision_test.ts` and
+`test/question_pages_test.ts`; `scripts/ask-decision-check.ts` drives the page
+in headless Chrome on a throwaway helm, and `scripts/question-pages-check.ts`
+the pages.

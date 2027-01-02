@@ -12,6 +12,7 @@
 import type { SessionRecord, SessionStatus } from "../host/types.ts";
 import { plainInline } from "./inline-markdown.ts";
 export {
+  asksOfYou,
   lifecycleNeedsYou,
   quiet,
   waitingCount,

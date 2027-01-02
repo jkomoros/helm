@@ -57,6 +57,28 @@ A pitch, plan or question that comes after a standing card waits beside it, not
 behind it. The words that close the turn that raised a card are about that card,
 and are not read as a second question.
 
+## While the agent answers the user
+
+An ask stands across the user's replies, but it does not wait on them while the
+agent works on one. From the user's newest message until the agent ends a turn
+that answers it (working, queued, or held by a drain or the usage limit), a
+pitch, plan, decision card or question it asked before that message counts in no
+Needs you: not the list, the tab's count, the dashboard or the indicator. The
+session's own page still shows the card, and the user can still answer it there.
+When the turn ends, what still stands counts again, amended or not. A turn that
+ends in error, or a session that errors, gives it back at once.
+
+What the agent asks after the message counts at once. So do standing Approve
+cards: a go on an act may be what the agent waits on to answer, and a message
+about something else leaves the card standing. Held acts (an AskUserQuestion
+holds the very turn that would answer), messages held for the user's yes and a
+broken CI count as before.
+
+The host derives `answering` (the user's newest message's seq) from the overview
+fold's newest settled turn end; `asksOfYou` in `src/shared/attention.ts` is the
+one rule, read by `waitsOnYou`, `waitingCount`, the host's Needs you list and
+the indicator.
+
 ## The ask gate
 
 Agents ask in prose far more than by tool, whatever their instructions say. So

@@ -4461,6 +4461,7 @@ export class AgentHost implements HostApi {
       ...this.#startedFrom(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
+      ...this.#answeringOf(session),
       ...(this.#noCode(session)
         ? { kind: this.#kindOf(session) as "notes" | "question" }
         : {}),
@@ -4558,6 +4559,17 @@ export class AgentHost implements HostApi {
   }
 
   /** A burn flag on a family's root, for its row. */
+  /**
+   * Whether the ball is in its agent's court: the user wrote to it since its
+   * newest settled turn end (`OverviewFold.answering`). An errored session is
+   * not: nothing is coming, so what it asked waits on the user again.
+   */
+  #answeringOf(session: StoredSession): { answering?: number } {
+    if (session.archived || session.status === "error") return {};
+    const fold = this.#overviewOf(session.id);
+    return fold.answering() ? { answering: fold.lastTyped } : {};
+  }
+
   /** Why helm holds its next turn, so its page says so (`HELD_WHY`). */
   #heldOf(session: StoredSession): { held?: HeldReason } {
     const held = this.#bus?.heldReason(session) ?? null;

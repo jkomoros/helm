@@ -2631,6 +2631,11 @@ export interface PromptCommand extends CommandBase {
    */
   approvalSeq?: number;
   /**
+   * With `answersApproval`: more cards it answers besides, by seq: a paged
+   * card of several decisions sends one message for all chosen on it.
+   */
+  approvalSeqs?: number[];
+  /**
    * Sent from a pitch or plan's card: the user's decision on that version,
    * with these words as its note. helm records the decision before the
    * words go, and frames them as it ("approved, with these notes", "pushed

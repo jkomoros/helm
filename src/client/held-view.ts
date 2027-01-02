@@ -6,7 +6,6 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
-import { icon } from "./icons.ts";
 import type { HeldAct } from "../host/types.ts";
 import type { RuleSuggestion } from "../host/allow-rules.ts";
 import {
@@ -24,7 +23,6 @@ import {
   type Question,
   questionDrafts,
   questionKey,
-  questionState,
   questionSummary,
   type TreeNode,
 } from "./held-model.ts";
@@ -38,6 +36,8 @@ import {
   sendState,
 } from "./panel-offer.ts";
 import { copyable } from "./copy.ts";
+import { pageStep } from "./question-pages.ts";
+import { questionPages } from "./question-pages-view.ts";
 
 export interface HeldCardContext {
   /** An answer to this act is on its way. */
@@ -488,85 +488,75 @@ const OP_SIGN: Record<PatchLine["op"], string> = {
 };
 
 /**
- * The agent's questions, one at a time when there are several, with tabs to
- * go between them. Each can be answered, asked about, or left; the card
- * sends whatever stands when the human presses Send.
+ * The agent's questions: one alone as it is, several as pages
+ * (`question-pages-view.ts`), one a page, with a summary last. Each can be
+ * answered, asked about, or left; the card sends whatever stands when the
+ * human presses Send.
  */
 function questionsView(
   act: HeldAct,
   asked: Question[],
   context: HeldCardContext,
 ): TemplateResult {
+  if (asked.length <= 1) {
+    return html`
+      <div class="questions" @input="${() => context.refresh()}"
+        @change="${() => context.refresh()}">
+        ${asked.map((question, index) =>
+          questionView(act, question, index, false)
+        )}
+      </div>
+    `;
+  }
   const entered = questionDrafts(act.id, asked, context.draft);
-  const many = asked.length > 1;
-  const saved = Number(context.draft(questionKey.step(act.id)) ?? 0);
-  const step = Number.isInteger(saved)
-    ? Math.min(Math.max(saved, 0), asked.length - 1)
-    : 0;
-  const go = (index: number) => {
-    context.setDraft(questionKey.step(act.id), String(index));
-    context.refresh();
-  };
-  const changed = (event: Event) => {
-    const field = event.target as HTMLInputElement;
-    // Picking the one answer to a question moves on to the next one.
-    if (
-      event.type === "change" && field.type === "radio" && many &&
-      step < asked.length - 1
-    ) {
-      go(step + 1);
-    } else context.refresh();
-  };
-  const mark = { answered: icon("check"), asking: "?", open: "" };
-  return html`
-    <div class="questions" @input="${changed}" @change="${changed}">
-      ${many
-        ? html`
-          <div class="question-tabs" role="tablist">
-            ${asked.map((question, index) => {
-              const state = questionState(entered[index]);
-              return html`
-                <button
-                  class="pill question-tab ${state} ${index === step
-                    ? "current"
-                    : ""}"
-                  role="tab"
-                  aria-selected="${index === step}"
-                  title="${question.question}"
-                  @click="${() => go(index)}"
-                >
-                  ${index + 1}. ${question.header ?? "Question"}
-                  ${mark[state]
-                    ? html`<span class="question-mark">${mark[state]}</span>`
-                    : nothing}
-                </button>
-              `;
-            })}
-          </div>
-        `
-        : nothing}
-      ${asked.map((question, index) =>
-        questionView(act, question, index, many && index !== step)
-      )}
-      ${many
-        ? html`
-          <div class="question-nav">
-            <button
-              class="plain"
-              ?disabled="${step === 0}"
-              @click="${() => go(step - 1)}"
-            >← Back</button>
-            <span class="muted">${step + 1} of ${asked.length}</span>
-            <button
-              class="plain"
-              ?disabled="${step === asked.length - 1}"
-              @click="${() => go(step + 1)}"
-            >Next →</button>
-          </div>
-        `
-        : nothing}
-    </div>
-  `;
+  const step = pageStep(
+    context.draft(questionKey.step(act.id)),
+    asked.length,
+  );
+  return questionPages({
+    key: `q${act.id}`,
+    pages: asked.map((question, index) => ({
+      id: String(index),
+      question: question.question,
+      header: question.header,
+      multi: question.multiSelect,
+      options: question.options.map((option) => ({
+        label: option.label,
+        means: option.description,
+      })),
+    })),
+    answers: entered,
+    step,
+    go: (index) => {
+      context.setDraft(questionKey.step(act.id), String(index));
+      context.refresh();
+    },
+    refresh: () => context.refresh(),
+    draftKey: {
+      option: (index, _page, label) => questionKey.option(act.id, index, label),
+      other: (index) => questionKey.other(act.id, index),
+    },
+    otherPlaceholder: "Other…",
+    openWord: "Skipped: the agent will use its judgment",
+    extra: (_page, index) =>
+      html`
+        <input
+          class="ask"
+          data-draft="${questionKey.ask(act.id, index)}"
+          placeholder="Not sure? Ask the agent about this question…"
+          aria-label="Ask about this question"
+          autocomplete="off"
+        >
+        ${asked[index].extra.length > 0 ? tree(asked[index].extra) : nothing}
+      `,
+    summaryOf: (_page, answer) => {
+      if (!answer) return "";
+      const given = [...answer.picked, ...(answer.other ? [answer.other] : [])]
+        .join("; ");
+      return answer.ask ? `Asked: ${answer.ask}` : given;
+    },
+    sendHint: "Send, below, sends them all.",
+  });
 }
 
 function questionView(

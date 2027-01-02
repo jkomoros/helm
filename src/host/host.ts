@@ -2522,7 +2522,9 @@ export class AgentHost implements HostApi {
       ? this.#store.event(sessionId, state.lastPromptSeq)
       : undefined;
     if (prompt?.text?.startsWith(ASK_GATE_LEAD)) return;
-    this.#wake(sessionId, askGateText(question)).catch((error) =>
+    const read = readQuestion(question, words);
+    const separate = read.kind === "decisions" ? read.items.length : 0;
+    this.#wake(sessionId, askGateText(question, separate)).catch((error) =>
       console.error("helm: the ask gate could not reach", sessionId, error)
     );
   }
@@ -9557,7 +9559,7 @@ export class AgentHost implements HostApi {
     rejects?: string,
     commented?: { comments: Quoted[]; said: string },
     /** With `answers`: the seq of the Approve card it answers. */
-    ask: PromptAsk & { answers?: number } = {},
+    ask: PromptAsk & { answers?: number; answersAlso?: number[] } = {},
   ): void {
     const human = origin.kind === "human";
     const external = origin.kind === "external";
@@ -9585,6 +9587,10 @@ export class AgentHost implements HostApi {
         ...(human && ask.quick ? { quick: true } : {}),
         // It answers the session's Approve card, which takes it down.
         ...(human && ask.answers !== undefined ? { answers: ask.answers } : {}),
+        // The others a paged card of several decisions answered with it.
+        ...(human && ask.answers !== undefined && ask.answersAlso?.length
+          ? { answersAlso: ask.answersAlso }
+          : {}),
         // The user asked to be told when it is answered ("Tell me when
         // answered"): its answer is listed in Needs you. `guessed` is what
         // the page's rules guessed, kept as a labelled example.
@@ -10584,8 +10590,29 @@ export class AgentHost implements HostApi {
         )
         : open.at(-1))
       : undefined;
-    const answers = answered?.seq;
-    const standing = open.filter((each) => each !== answered);
+    // A paged card of several decisions answers each one chosen on it, in
+    // one message: each found as the one above is.
+    const also = ask.answersApproval
+      ? (ask.approvalSeqs ?? []).map((seq) => {
+        const from = cards.find((each) => each.seq === seq) ??
+          this.#cardAct(sessionId, seq);
+        return open.find((each) =>
+          each.seq === seq || (from !== undefined && each.act === from.act)
+        );
+      }).filter((each): each is NonNullable<typeof each> =>
+        each !== undefined && each !== answered
+      )
+      : [];
+    const answeredAll = [
+      ...new Set([
+        ...(answered ? [answered] : []),
+        ...also,
+      ]),
+    ];
+    const answers = answered?.seq ?? also.at(-1)?.seq;
+    const answersAlso = answeredAll.map((each) => each.seq)
+      .filter((seq) => seq !== answers);
+    const standing = open.filter((each) => !answeredAll.includes(each));
     const stands = standing.length > 0 && answers === undefined;
     // The user's word ends the session's own wait, and the agent is told.
     const waited = origin.kind === "human"
@@ -10617,6 +10644,12 @@ export class AgentHost implements HostApi {
           `and if it is moot take it back with its withdraw. Do not ask ` +
           `it again in prose.)`;
       }
+    } else if (answeredAll.length > 1 && standing.length > 0) {
+      typed ??= text;
+      text = `${text}\n\n(This answers your cards for ` +
+        `${named(answeredAll)}. ${
+          standing.length === 1 ? "This one still stands" : "These still stand"
+        }, each to be answered on its own: ${named(standing)}.)`;
     } else if (answered && standing.length > 0) {
       typed ??= text;
       text = `${text}\n\n(This answers your Approve card for ` +
@@ -10657,7 +10690,11 @@ export class AgentHost implements HostApi {
       attached,
       rejects,
       commented,
-      { ...ask, ...(answers !== undefined ? { answers } : {}) },
+      {
+        ...ask,
+        ...(answers !== undefined ? { answers } : {}),
+        ...(answersAlso.length ? { answersAlso } : {}),
+      },
     );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
@@ -14899,7 +14936,12 @@ function imagesOf(attached: SavedAttachment[]): { images?: string[] } {
 /** What a prompt says of its own answer: a button's, or one to be told of. */
 type PromptAsk = Pick<
   PromptCommand,
-  "quick" | "flagged" | "guessed" | "answersApproval" | "approvalSeq"
+  | "quick"
+  | "flagged"
+  | "guessed"
+  | "answersApproval"
+  | "approvalSeq"
+  | "approvalSeqs"
 >;
 
 function promptAsk(command: PromptCommand): PromptAsk {
@@ -14909,6 +14951,9 @@ function promptAsk(command: PromptCommand): PromptAsk {
     ...(command.answersApproval === true &&
         typeof command.approvalSeq === "number"
       ? { approvalSeq: command.approvalSeq }
+      : {}),
+    ...(command.answersApproval === true && command.approvalSeqs?.length
+      ? { approvalSeqs: command.approvalSeqs }
       : {}),
     ...(command.flagged === true ? { flagged: true } : {}),
     ...(typeof command.guessed === "boolean"
@@ -14931,7 +14976,19 @@ const ASK_GATE_LEAD =
   "[From helm, not the user] Your turn ended on a question: ";
 
 /** What helm tells an agent whose turn ended on a decision asked in prose. */
-export function askGateText(question: string): string {
+export function askGateText(question: string, separate = 0): string {
+  if (separate > 1) {
+    return `${ASK_GATE_LEAD}` +
+      `“${question}” It asks ${separate} separate decisions at once, each ` +
+      `with its own recommendation, as if they were one choice among ` +
+      `them. The user will read it cold, as a card under Needs you, ` +
+      `without this conversation. Put each decision on a card of its own ` +
+      `now: one ask_decision call each (the decision in one line, why, ` +
+      `each option with what it means, the one you recommend). helm shows ` +
+      `them together, a page each, and the user answers them in one go. ` +
+      `Then end your turn in a sentence, without asking again. helm says ` +
+      `this once per question.`;
+  }
   return `${ASK_GATE_LEAD}` +
     `“${question}” The user will read that sentence cold, as a card under ` +
     `Needs you, among many sessions and without this conversation. If it ` +

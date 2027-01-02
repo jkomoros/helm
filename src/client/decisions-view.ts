@@ -29,6 +29,8 @@ import type { RuleSuggestion } from "../host/allow-rules.ts";
 import type { Attachment } from "./attachments.ts";
 import type { AttachTarget } from "./attach-view.ts";
 import {
+  askKey,
+  type DecisionItem,
   NO,
   questionParts,
   type QuickAnswer,
@@ -50,6 +52,15 @@ import {
 } from "../shared/config-change.ts";
 import { sessionNeeds } from "./held-model.ts";
 import { heldCard } from "./held-view.ts";
+import {
+  decisionsSend,
+  pageStep,
+  proseDecisionPages,
+  proseDecisionsSend,
+  type QuestionPage,
+  sendLabel,
+} from "./question-pages.ts";
+import { questionPages } from "./question-pages-view.ts";
 import { openPanelCard } from "./panel-view.ts";
 import {
   type QuestionFacts,
@@ -133,7 +144,7 @@ export interface DecisionsCtx {
      * Sent from a standing Approve card: it answers, and takes it down.
      * The card's seq, when it has one, says which of several.
      */
-    answersApproval?: boolean | number,
+    answersApproval?: boolean | number | number[],
   ): Promise<boolean>;
   archive(session: SessionRecord, busy: string): Promise<void>;
   setRead(session: SessionRecord, state: "read" | "unread" | "done"): void;
@@ -271,10 +282,9 @@ function decisionsOf(
     // The chat offers it under the closing words instead: `#archiveLine`.
     view !== "chat" ? archiveDecision(ctx, session) : null,
     actionDecision(ctx, session),
-    // Each standing Approve card, with its own Approve.
-    ...(session.approvals ?? []).map((card) =>
-      approvalDecision(ctx, session, card.approve, card.seq)
-    ),
+    // Each standing Approve card, with its own Approve; two or more
+    // decisions, as one card of pages.
+    ...cardDecisions(ctx, session),
     deadlineDecision(ctx, session),
     // The dashboard holds no overview: a pitch or plan is opened there.
     view === "chat" ? markDecision(ctx, session) : null,
@@ -916,6 +926,143 @@ function choiceDecision(
 }
 
 /**
+ * A session's standing cards, each drawn: an Approve card alone, with its
+ * own tap; two or more decision cards as one card of pages, where a tap
+ * picks and one Send answers every one picked (`question-pages.ts`).
+ */
+function cardDecisions(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+): Decision[] {
+  const cards = session.approvals ?? [];
+  const decisions = cards.filter((card) =>
+    card.approve.options?.length && standing(card.approve)
+  );
+  const grouped = decisions.length >= 2;
+  const drawn: Decision[] = [];
+  for (const card of cards) {
+    if (grouped && decisions.includes(card)) {
+      if (card === decisions[0]) {
+        drawn.push(decisionPages(ctx, session, decisions));
+      }
+      continue;
+    }
+    drawn.push(approvalDecision(ctx, session, card.approve, card.seq));
+  }
+  return drawn;
+}
+
+/** The draft keys of a page of decisions, by its card's id. */
+const decideKey = (sessionId: string, id: string) =>
+  `decide:${sessionId}:${id}`;
+
+function decisionPages(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+  cards: NonNullable<SessionRecord["approvals"]>,
+): Decision {
+  const busy = `approve:${session.id}:pages`;
+  const root = `decide:${session.id}:pages`;
+  // By the card's id, so a card asked again keeps what was entered on it.
+  const idOf = (card: (typeof cards)[number]) =>
+    card.approve.id ?? card.approve.act;
+  const pages: QuestionPage[] = cards.map((card) => ({
+    id: idOf(card),
+    question: card.approve.act,
+    detail: [
+      card.approve.why ?? "",
+      card.approve.more ?? "",
+      card.approve.link ? `[Open ↗](${card.approve.link})` : "",
+    ].filter(Boolean).join("\n\n"),
+    options: (card.approve.options ?? []).map((option) => ({
+      label: option.label,
+      means: option.means,
+      recommended: option.recommended,
+    })),
+  }));
+  const option = (page: QuestionPage, label: string) =>
+    `${decideKey(session.id, page.id)}:option:${label}`;
+  const other = (page: QuestionPage) =>
+    `${decideKey(session.id, page.id)}:other`;
+  const text = (key: string) => {
+    const value = ctx.draft(key);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const answers = pages.map((page) => ({
+    picked: page.options.filter((each) =>
+      ctx.draft(option(page, each.label)) === true
+    ).map((each) => each.label),
+    other: text(other(page)),
+  }));
+  const step = pageStep(ctx.draft(`${root}:step`), pages.length);
+  const sent = decisionsSend(
+    cards.map((card) => ({
+      seq: card.seq,
+      act: card.approve.act,
+      options: card.approve.options ?? [],
+    })),
+    answers,
+  );
+  const send = async () => {
+    if (!sent) return;
+    // Words of the user's own are theirs, not a button's.
+    const quick = answers.every((each) => !each.other);
+    const done = await ctx.tell(
+      session,
+      sent.text,
+      busy,
+      undefined,
+      [],
+      quick,
+      sent.seqs.length ? sent.seqs : false,
+    );
+    if (!done) return;
+    for (const page of pages) {
+      for (const each of page.options) {
+        ctx.setDraft(option(page, each.label), false);
+      }
+      ctx.setDraft(other(page), "");
+    }
+    ctx.setDraft(`${root}:step`, "0");
+    ctx.refresh();
+  };
+  return {
+    key: root,
+    tone: "pitch",
+    label: "Decide",
+    meta: `${cards.length} decisions`,
+    ask: html`<p class="approve-act"><strong>${cards.length} separate decisions,
+      one a page</strong></p>`,
+    answers: [],
+    body: questionPages({
+      key: root,
+      pages,
+      answers,
+      step,
+      go: (index) => {
+        ctx.setDraft(`${root}:step`, String(index));
+        ctx.refresh();
+      },
+      refresh: () => ctx.refresh(),
+      draftKey: {
+        option: (_index, page, label) => option(page, label),
+        other: (_index, page) => other(page),
+      },
+      otherPlaceholder: "Something else, or ask about it…",
+      openWord: "Left open: its card stands",
+      send: {
+        label: sendLabel(answers),
+        title: "Send every answer, as one message: a decision left open " +
+          "stands",
+        busy: ctx.busy.has(busy),
+        run: () => void send(),
+      },
+    }),
+    busy: ctx.busy.has(busy),
+  };
+}
+
+/**
  * A model the agent suggested for itself (`suggest_model`): Switch, which
  * changes its model as the header's picker does and then tells it, as the
  * user's words, which wakes it if idle; Keep, which tells it the user kept
@@ -1442,6 +1589,11 @@ function questionDecision(
   const answer = (each: QuickAnswer) => () => {
     ctx.tell(session, each.text, busy, quoted, [], true);
   };
+  // Separate decisions, each with its own recommendation: a page each,
+  // never one choice among them.
+  const body = read.kind === "decisions"
+    ? proseDecisions(ctx, session, read.items, busy, quoted)
+    : undefined;
   const answers: DecisionAnswer[] = read.kind === "choices"
     ? read.choices.map((each) => ({
       label: plainInline(each.label),
@@ -1480,6 +1632,7 @@ function questionDecision(
         asked.first.text}`.trim()
       : parts.context,
     answers,
+    ...(body ? { body } : {}),
     other: read.kind === "choices",
     box: {
       placeholder: read.kind === "open"
@@ -1498,6 +1651,58 @@ function questionDecision(
     }],
     busy: ctx.busy.has(busy),
   };
+}
+
+/** A prose ask's separate decisions as pages, sent as one message. */
+function proseDecisions(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+  items: DecisionItem[],
+  busy: string,
+  quoted: { quote: string; seq?: number },
+): TemplateResult {
+  const root = `prose:${session.id}:${askKey(quoted.quote)}`;
+  const pages = proseDecisionPages(items);
+  const option = (page: QuestionPage, label: string) =>
+    `${root}:${page.id}:option:${label}`;
+  const other = (page: QuestionPage) => `${root}:${page.id}:other`;
+  const answers = pages.map((page) => {
+    const words = ctx.draft(other(page));
+    return {
+      picked: page.options.filter((each) =>
+        ctx.draft(option(page, each.label)) === true
+      ).map((each) => each.label),
+      other: typeof words === "string" ? words.trim() : "",
+    };
+  });
+  const text = proseDecisionsSend(pages, answers);
+  return questionPages({
+    key: root,
+    pages,
+    answers,
+    step: pageStep(ctx.draft(`${root}:step`), pages.length),
+    go: (index) => {
+      ctx.setDraft(`${root}:step`, String(index));
+      ctx.refresh();
+    },
+    refresh: () => ctx.refresh(),
+    draftKey: {
+      option: (_index, page, label) => option(page, label),
+      other: (_index, page) => other(page),
+    },
+    otherPlaceholder: "Something else…",
+    openWord: "Left open",
+    send: {
+      label: sendLabel(answers),
+      title: "Send every answer, as one message, with the question quoted",
+      busy: ctx.busy.has(busy),
+      run: () => {
+        if (!text) return;
+        const quick = answers.every((each) => !each.other);
+        void ctx.tell(session, text, busy, quoted, [], quick);
+      },
+    },
+  });
 }
 
 /**

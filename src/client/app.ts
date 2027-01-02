@@ -8517,8 +8517,14 @@ export class HelmApp extends LitElement {
      * Sent from a standing Approve card, which it answers: true, or the
      * card's seq when the session may have several.
      */
-    answersApproval: boolean | number = false,
+    answersApproval: boolean | number | number[] = false,
   ): Promise<boolean> {
+    // Several cards at once, from a paged card of decisions: the newest is
+    // the one it answers, the rest go with it.
+    const seqs = Array.isArray(answersApproval) ? answersApproval : [];
+    if (Array.isArray(answersApproval)) {
+      answersApproval = seqs.length ? Math.max(...seqs) : false;
+    }
     // A reply box on the overview has no bell: its words are flagged as
     // the composer's guess would have them, and teach it nothing.
     const flagged = !quick && session.kind !== "question" &&
@@ -8532,6 +8538,9 @@ export class HelmApp extends LitElement {
       ...(answersApproval !== false ? { answersApproval: true } : {}),
       ...(typeof answersApproval === "number"
         ? { approvalSeq: answersApproval }
+        : {}),
+      ...(seqs.length > 1
+        ? { approvalSeqs: seqs.filter((seq) => seq !== answersApproval) }
         : {}),
       ...(flagged ? { flagged: true } : {}),
       ...(quoted

@@ -25,7 +25,21 @@ export type QuestionRead =
     other: boolean;
   }
   | { kind: "yes-no" }
+  /**
+   * A list of separate decisions, each with a recommendation of its own
+   * ("1. A ceiling on exposure (I recommend adding one)"): not one choice
+   * among them. Each is answered on its own.
+   */
+  | { kind: "decisions"; items: DecisionItem[] }
   | { kind: "open" };
+
+/** One of several decisions a prose ask lists. */
+export interface DecisionItem {
+  /** The decision, without its recommendation. */
+  text: string;
+  /** What the agent recommends, in its words: "yes", "adding a simple one". */
+  recommend?: string;
+}
 
 /** More than this many choices is not a quick answer. */
 const MAX_CHOICES = 5;
@@ -63,7 +77,10 @@ const TAG =
  * else is open.
  */
 export function readQuestion(question: string, message = ""): QuestionRead {
-  const choices = listChoices(question, message) ?? colonChoices(question) ??
+  const items = listItems(question, message);
+  const decisions = items && separateDecisions(items);
+  if (decisions) return { kind: "decisions", items: decisions };
+  const choices = (items && listChoices(items)) ?? colonChoices(question) ??
     orChoices(question);
   if (choices) return { kind: "choices", ...choices };
   const body = plain(question).replace(RESTATING, "")
@@ -91,8 +108,45 @@ function plain(question: string): string {
   return question.replace(/\*\*/g, "").trim().replace(/\?+\W*$/, "");
 }
 
+/**
+ * A recommendation an item carries: "(I recommend yes)", "(recommended)",
+ * "— I'd say no", "my pick". Its words after the verb are the
+ * recommendation.
+ */
+const RECOMMEND =
+  /\s*(?:\(\s*)?[-–—;,:]?\s*\b(?:I(?:'d|’d| would)?\s+(?:recommend|suggest|say|lean(?:\s+toward)?)|recommended|my pick(?: is)?)\b[:,]?\s*([^)]*?)\s*\)?\s*[.;]?\s*$/i;
+
+/**
+ * The items, read as separate decisions, when at least two of them carry
+ * a recommendation of their own (and at least half do): a list of
+ * alternatives has one recommendation, if any, said after it. Null
+ * otherwise.
+ */
+function separateDecisions(items: string[]): DecisionItem[] | null {
+  const read = items.map((item) => {
+    const found = RECOMMEND.exec(item);
+    if (!found || found.index === 0) return { text: item.trim() };
+    return {
+      text: item.slice(0, found.index).trim().replace(/[.,;:]$/, ""),
+      recommend: found[1].trim() || "yes",
+    };
+  });
+  const carried = read.filter((each) => each.recommend !== undefined).length;
+  return carried >= 2 && carried * 2 >= read.length ? read : null;
+}
+
+function listChoices(items: string[]): Choices {
+  return {
+    choices: items.map((item, index) => ({
+      label: short(`${index + 1}. ${item}`),
+      text: `${index + 1}. ${item}`,
+    })),
+    other: false,
+  };
+}
+
 /** A list of two to five items, right after the line that asks. */
-function listChoices(question: string, message: string): Choices | null {
+function listItems(question: string, message: string): string[] | null {
   const lines = message.replace(/\*\*/g, "").split("\n");
   const asked = question.replace(/\*\*/g, "").trim();
   const at = lines.findLastIndex((line) => asked && line.includes(asked));
@@ -117,13 +171,7 @@ function listChoices(question: string, message: string): Choices | null {
     items.reverse();
   }
   if (items.length < 2 || items.length > MAX_CHOICES) return null;
-  return {
-    choices: items.map((item, index) => ({
-      label: short(`${index + 1}. ${item}`),
-      text: `${index + 1}. ${item}`,
-    })),
-    other: false,
-  };
+  return items;
 }
 
 /**
